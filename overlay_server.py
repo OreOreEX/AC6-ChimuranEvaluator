@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import capture
 import evalcore
+from version import __version__
 from evalcore import ALIVE, MIRI, REBOOT, TA, Evaluator
 from pipeline import analyze
 
@@ -129,7 +130,7 @@ class Hub:
     def snapshot(self):
         with self.lock:
             return dict(latest=self.latest, history=list(self.history), events=list(self.events),
-                        source=self.source_info())
+                        source=self.source_info(), version=__version__)
 
     def source_info(self):
         s = self.pending or self.src

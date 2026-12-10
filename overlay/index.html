@@ -30,7 +30,7 @@
 </style>
 </head>
 <body>
-<h1>AC6 3v3 評価値 オーバーレイ</h1>
+<h1>AC6 3v3 評価値 オーバーレイ <span id="ver" style="font-size:13px;color:#888"></span></h1>
 
 <div class="cur">
   <img id="curimg" alt="">
@@ -92,6 +92,9 @@
   async function loadMonitors() {
     try {
       const j = await (await fetch("/sources", { cache: "no-store" })).json();
+      if (!document.getElementById("ver").textContent)
+        fetch("/state", { cache: "no-store" }).then((r) => r.json())
+          .then((s) => { if (s.version) document.getElementById("ver").textContent = "v" + s.version; }).catch(() => {});
       const box = $("mons");
       if (j.error) { box.innerHTML = `<div class="bad">モニター一覧を取得できません: ${j.error}</div>`; }
       else if (box.dataset.sig !== JSON.stringify(j.monitors)) {

@@ -9,7 +9,7 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCES = ["realtime.py", "hud.py", "evalcore.py", "pipeline.py", "killfeed.py", "capture.py",
-           "overlay_server.py"]
+           "overlay_server.py", "version.py"]
 WIN_FILES = ["run.bat", "run_overlay.bat", "run.ps1", "requirements.txt", "README.txt"]
 
 

@@ -36,6 +36,7 @@ from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hud  # noqa: E402
 import evalcore  # noqa: E402
+from version import __version__  # noqa: E402
 from evalcore import Evaluator, TA, MIRI, REBOOT  # noqa: E402
 from pipeline import LOG_COLS, analyze, log_row  # noqa: E402
 
@@ -1197,7 +1198,7 @@ class WindowApp(AppBase):
                 pass
         sw, sh = screen_size()
         self.root = root = tk.Tk()
-        root.title("AC6 eval")
+        root.title(f"AC6 eval v{__version__}")
         root.configure(bg="black")
         k = min(1.0, (sw - 40) / (VW + SIDE), (sh - 140) / PH)
         root.geometry(f"{int((VW + SIDE) * k)}x{int(PH * k)}+10+10")
@@ -1310,10 +1311,10 @@ class WindowApp(AppBase):
 
     def close_video(self):
         self.close_session()
-        self.root.title("AC6 eval")
+        self.root.title(f"AC6 eval v{__version__}")
 
     def on_opened(self):
-        self.root.title(f"AC6 eval - {self.sess.name}")
+        self.root.title(f"AC6 eval v{__version__} - {self.sess.name}")
 
     def quit(self):
         self.running = False

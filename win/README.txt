@@ -1,4 +1,4 @@
-AC6 3v3 realtime evaluation (prototype v8.9)
+AC6-ChimuranEvaluator v0.1.0 (prototype) - AC6 3v3 realtime evaluation (evaluation model v8)
 
 run.bat                      -> start the app; open a recording from the menu (ファイル > 動画を開く… / Ctrl+O)
 run.bat D:\rec\match.mp4     -> start and open this recording
@@ -51,7 +51,7 @@ Logs: realtime_log.csv, realtime_log_events.json (written when a video is closed
 Requirements: 1920x1080 16:9 recording/capture, own team on the left panel.
 
 
-Overlay mode (prototype v7) - light weight, for playing / streaming
+Overlay mode - light weight, for playing / streaming
 -------------------------------------------------------------------
 No video window: the screen is captured twice a second, analyzed, and the result is served to a browser.
   run_overlay.bat                    capture monitor 1 (AC6 1920x1080 fullscreen/borderless)

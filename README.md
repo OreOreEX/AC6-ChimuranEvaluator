@@ -3,7 +3,9 @@
 ARMORED CORE VI の 3v3 チーム戦を、プレイヤー視点の録画またはライブ画面の HUD から解析し、
 **勝率**と、得点に依存しない戦況の**評価値**、ミリ残しなどの**立ち回り**を表示するツールです。
 
-- 評価関数の設計書（現行 v8）: [docs/EVALUATION.md](docs/EVALUATION.md)
+**現在のバージョン: v0.1.0（プロトタイプ）**。評価関数（評価モデル）は別に版数を持ち、現行は v8 です。
+
+- 評価モデルの設計書（現行 v8）: [docs/EVALUATION.md](docs/EVALUATION.md)
 - 負荷対策・オーバーレイモードの設計: [docs/CPU_OPTIMIZATION.md](docs/CPU_OPTIMIZATION.md)
 
 ## できること
