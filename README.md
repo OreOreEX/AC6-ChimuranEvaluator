@@ -5,6 +5,10 @@ ARMORED CORE VI の 3v3 チーム戦を、プレイヤー視点の録画また�
 
 **現在のバージョン: v0.1.0（プロトタイプ）**。評価関数（評価モデル）は別に版数を持ち、現行は v8 です。
 
+> [!WARNING]
+> 実験段階のプロトタイプです。仕様・評価値は予告なく変わります。
+> 動作保証は致しません。
+
 - 評価モデルの設計書（現行 v8）: [docs/EVALUATION.md](docs/EVALUATION.md)
 - 負荷対策・オーバーレイモードの設計: [docs/CPU_OPTIMIZATION.md](docs/CPU_OPTIMIZATION.md)
 
