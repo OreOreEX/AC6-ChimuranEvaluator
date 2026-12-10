@@ -1,124 +1,138 @@
 # AC6-ChimuranEvaluator
 
 ARMORED CORE VI の 3v3 チーム戦を、プレイヤー視点の録画またはライブ画面の HUD から解析し、
-**勝率・評価値（得点に依存しない戦況）・ミリ残しなどの立ち回り**を表示するツールです。
+**勝率**と、得点に依存しない戦況の**評価値**、ミリ残しなどの**立ち回り**を表示するツールです。
 
-- 評価関数の設計: [docs/EVALUATION.md](docs/EVALUATION.md)
-- 負荷対策とオーバーレイモード: [docs/CPU_OPTIMIZATION.md](docs/CPU_OPTIMIZATION.md)
-- 前提: 1920x1080・16:9・自チーム左側の HUD（座標固定）
+将棋AIの「評価関数＋探索」に倣った構成で、現在は**評価関数（手調整版）**まで実装しています（探索は未実装）。
+
+- 評価関数の設計書（現行 v8）: [docs/EVALUATION.md](docs/EVALUATION.md)
+- 負荷対策・オーバーレイモードの設計: [docs/CPU_OPTIMIZATION.md](docs/CPU_OPTIMIZATION.md)
+
+## できること
+
+| 表示 | 内容 |
+|---|---|
+| 勝率 | 得点差・残り時間・評価値から計算。時間切れは得点で確定（同点は引き分け＝50%） |
+| 評価値 | 将棋の評価値に相当。自チーム視点・点数換算（1撃破 ≒ 109点）で、**得点を含まない**盤面評価 |
+| バナー | `スコア勝ち/同点/負け・評価値有利/互角/不利`。得点と戦況が食い違う局面を強調 |
+| 6機の状態 | AP、TA / TA後、ミリ、`REBOOT 残り秒数`、復帰中、プライオリティ（！）、録画者（録） |
+| 警告 | `▲ 自/敵: N機がミリ残り`、`プライオリティ撃破が必須` |
+| ログ | 撃破、プライオリティ更新、ミリ残し開始、戦線復帰 |
+| 詳細表示（任意） | 評価値の増減とその要因、立ち回りスコア、プレイヤー別の検討用データ、解析時間 |
+
+- 解析は 2Hz（0.5秒ごと）で、過去と現在のフレームだけを使う因果的な計算です。録画でもライブでも同じ結果になります。
+- 3:00 / 5:00 の試合、複数試合を連結した動画（試合ごとにリセット）に対応しています。
+- 録画者が REBOOT 中の暗転は、白い得点数字の明るさから補正して読み取ります。
+
+## 前提
+
+- 解像度 1920x1080（16:9）、プレイヤー視点、自チームが左パネルの HUD
+- HUD の座標は固定です。他の解像度・HUD 配置には対応していません
+- Python 3.12 推奨（Windows 配布物は `uv` で 3.12 を自動セットアップ）
 
 ## 使い方
 
+### セットアップ
+```bash
+uv venv
+uv pip install -r win/requirements.txt
+```
+
 ### 録画の振り返り（`realtime.py`）
 ```bash
-uv venv && uv pip install -r win/requirements.txt
-python realtime.py                 # 起動後にメニュー「ファイル → 動画を開く…」(Ctrl+O)
-python realtime.py match.mp4 --detail
+python realtime.py                    # 起動後にメニュー「ファイル → 動画を開く…」(Ctrl+O)
+python realtime.py match.mp4          # 指定した録画を開いて再生
+python realtime.py match.mp4 --detail # 詳細表示をオンにして起動
+python realtime.py 0 --live           # キャプチャデバイス（OBS 仮想カメラ等）を入力
 ```
-Space 再生/停止、←→ 10秒移動、↑↓ 音量、M ミュート、D 詳細表示（評価値の増減ログ・立ち回りスコア・解析情報）。
+
+| 操作 | キー / メニュー |
+|---|---|
+| 再生 / 一時停止 | Space、映像クリック |
+| 10秒戻る / 進む | ← → （j / l） |
+| シーク | 再生バーをクリック / ドラッグ |
+| 音量 / ミュート | ↑ ↓、M、再生バー右端のスライダー |
+| 詳細表示の切替 | D、「表示 → 詳細表示」 |
+| 別の動画を開く | Ctrl+O |
+| 終了 | Q / Esc |
+
+- シーク後は解析済みの区間を再利用します。20秒を超えて先へ飛ぶと、その地点から解析し直します（パネルに「途中解析」と表示）。
+- 主なオプション: `--self-slot N`（録画者のスロット、既定は自動判定）、`--no-audio`、`--no-player-stats`。
+- パネルのログは `logs/<入力名>_<日時>.txt` にも保存されます（`--textlog none` で無効）。
 
 ### ライブ / 配信（`overlay_server.py`）
+
+映像は描画せず、評価データだけをブラウザへ送る軽量モードです。
+
 ```bash
-python overlay_server.py           # 前回の入力（初回はモニター1）を 2Hz で解析
+python overlay_server.py              # 前回の入力で起動（初回はモニター1）
+python overlay_server.py --screen 2   # モニター2を取り込む
+python overlay_server.py --camera 0   # OBS 仮想カメラ / キャプチャボード
+python overlay_server.py --video match.mp4 --start 40   # 録画を実時間で流してテスト
 ```
-- `http://127.0.0.1:8765/` 設定ページ（取り込むモニターを選択）
-- `/bar` 勝率バー（OBS ブラウザソース 640x80、背景透過）
-- `/panel` サイドパネル（400x720、`?transparent=1` 背景透過、`?detail=1` 詳細表示）
+
+| URL | 用途 |
+|---|---|
+| `http://127.0.0.1:8765/` | 設定ページ。サムネイル付きでモニターを選び、解析を止めずに切り替え（選択は保存） |
+| `/bar` | 勝率・評価値バー（OBS ブラウザソース 640x80、背景透過。`?box=0` で下地も消す） |
+| `/panel` | サイドパネル（400x720）。`?transparent=1` で背景透過、`?detail=1` で詳細表示 |
+| `/state`, `/events` | 最新状態の JSON / SSE ストリーム |
+
+- 背景透過が効くのは OBS のブラウザソース上だけです（普通のブラウザのウィンドウは透けません）。
+- 設定系 API はループバックからのみ受け付けます。`--host 0.0.0.0` で LAN に公開しても、他の PC から画面サムネイルは見えません。
 
 ### Windows 配布物
 ```bash
-python tools/build_win_zip.py      # -> ac6-eval-realtime.zip（run.bat / run_overlay.bat で起動）
+python tools/build_win_zip.py         # -> ac6-eval-realtime.zip
 ```
+展開して `run.bat`（録画プレイヤー）または `run_overlay.bat`（オーバーレイ）を実行します。
+初回は `uv` と依存パッケージを自動で導入します（1〜2分）。
 
-### テスト・検証
+## 構成
+
+| ファイル | 役割 |
+|---|---|
+| `hud.py` | 固定座標の HUD 読み取り（AP、REBOOTING、TA、プライオリティ、得点・タイマーの OCR、暗転補正） |
+| `killfeed.py` | 右下の通知（撃破 / プライオリティ・ターゲット更新）の読み取り |
+| `evalcore.py` | 評価コア（得点フィルタ、残り時間、機体状態、立ち回りスコア、評価値、勝率） |
+| `pipeline.py` | 1 tick 分の解析処理と、録画のオフライン因果リプレイ |
+| `realtime.py` | 録画プレイヤー（tkinter、音声、再生バー、右パネル） |
+| `overlay_server.py`, `capture.py`, `overlay/` | オーバーレイモード（画面 / カメラ / 録画入力、HTTP・SSE、OBS 用ページ） |
+| `win/` | Windows 用の起動スクリプトと `requirements.txt` |
+| `extract.py`, `evaluate.py`, `render_overlay.py` | 初期のオフライン解析（参考用） |
+
+## テスト・検証
+
 ```bash
-python test_evalcore.py                         # 評価コアの単体テスト
-python pipeline.py video.mp4 log.csv ev.json    # 因果リプレイ（オフライン）
-python tools/compare_runs.py <baseline_dir>     # 録画4本の勝率推移を基準と比較
+python test_evalcore.py                             # 評価コアの単体テスト
+bash replay_all.sh                                  # 録画4本を因果リプレイ（rt/ にログ）
+python tools/compare_runs.py <基準ログのディレクトリ>   # 勝率推移・REBOOT 期間を基準と比較
+python tools/diff_runs.py <基準.csv> <新.csv>        # tick ごとの差分
+python tools/profile_analyze.py data/*.mp4          # 解析処理の工程別の時間
+python tests/undim_equiv.py data/*.mp4              # 暗転補正の範囲限定が全画面補正と一致するか
 ```
-録画（`data/`）はゲーム映像のためリポジトリに含めていません。
 
----
+ブラウザ・GUI のテストには Playwright と X11（Xvfb）を使います（`tests/overlay_*.py`、`tests/x11_ui_test.py`）。
 
-## 開発メモ（経緯・検証記録）
+録画（`data/`）はゲーム映像のためリポジトリに含めていません。検証には次の録画を使いました。
 
-Player-view recording (1920x1080) -> HUD extraction -> heuristic win probability.
+| 録画 | 結果 |
+|---|---|
+| `ac6_team.mp4` | 勝ち 1113-827 |
+| `ac6_team2.mp4` | 負け 547-908（残り1:10で得点リードしながら味方2機がミリ残り） |
+| `ac6_team3.mp4` | 勝ち 844-750 |
+| `ac6_team4.mp4` | 勝ち 949-852（最後の1秒で逆転） |
+| `ac6_multi.mp4` | 上の3本を連結（試合ごとのリセット確認用） |
 
-## Findings from sample (data/ac6_team.mp4, rank match team, BETA won 1113 vs 827)
-- HUD shows ALL 6 players' AP bars + REBOOTING plates (left = own team, right = enemy).
-- Top bar shows both team points; match = 3:00 timer, respawn (REBOOTING), points decide.
-- Recorder (OreOreEX) = left slot 02. Own MAIN SYSTEM REBOOTING dims the whole screen (mean < 50).
+## 性能
 
-## Pipeline
-1. `extract.py video out.csv 2` : 2fps; AP bars (white fill vs dark track, NaN when occluded),
-   REBOOTING (red progress at bar start), team points + timer via RapidOCR (1fps). ~5 min for 3.6 min video on CPU.
-2. `evaluate.py out.csv eval.csv eval.png` : points cleaned by monotone DP vote (offline only),
-   P(win) = Phi((pt_diff + 60*AP_bar_diff + 55*rebooting_diff) / (sigma*sqrt(remaining)+25)).
-3. `render_overlay.py video eval.csv out.mp4` : burns win% bar under the score bar.
+4 vCPU の Windows 仮想マシンで、録画プレイヤー全体の CPU 使用率は再生中 約164%、一時停止中 約8%（100% = 1コア）。
+1回の解析は平均 約57ms（2Hz の予算 500ms に対して十分な余裕）。詳細は [docs/CPU_OPTIMIZATION.md](docs/CPU_OPTIMIZATION.md)。
 
-## Realtime (B案) — `realtime.py` + `hud.py` + `evalcore.py`, Windows package `ac6-eval-realtime.zip`
-- Plays video (or `--live` capture device, e.g. OBS Virtual Camera) and analyzes the shown frame at 2 Hz
-  in a worker thread; causal only (no future data). Side panel: win %, history, points/AP/reboot, perf.
-- OCR = RapidOCR recognition-only on fixed crops (~10 ms/crop vs ~400 ms with detection).
-- Points filter: 6-read window vote, known misread variants (5->6, 6->8, 0->8...) credited to the lower value.
-- Verified on a Windows test VM (4 vCPU KVM, GUI via schtasks /IT in RDP session):
-  1.00x realtime, dropped 0/432 ticks, analysis avg 103 ms / p95 194 ms, eval lag ~0.45 s, display ~25 fps.
-- `numpy<2.4` pinned: VM CPU ("Common KVM processor") lacks x86-64-v2, numpy 2.4+ refuses to import.
-- (v0 had no audio; audio playback + volume were added later.)
+## 既知の制限
 
-## v2: situation + team play (evalcore.py, pipeline.py, test_evalcore.py)
-- HUD: TERMINAL ARMOR = ACS row (thin bar above AP) turns cyan, shrinks toward centre (~5 s).
-  ミリ = AP < 4% after TA spent in this life. Priority "!" = yellow, blinks; left of own slot box /
-  right of enemy slot box (`hud.ALLY_PRI/ENEMY_PRI`), validated against points leader.
-- Recorder's own death dims the screen -> auto self-slot (sample: own slot 2 OreOreEX).
-- Situation (score-independent, pts-eq): 60*AP diff + 55*reboot diff + 40*ミリ diff + 20*TA diff + recent play.
-- Team play: ミリ残し +2/s until opponent regroup complete (revive with no ミリ on that team);
-  own TA during episode -15; must-priority (normal kills can't catch up in rem/15 s kills, priority can)
-  + damaging non-priority -3/s, non-priority kill -20.
-- Points filter uses kill-reward plausibility (109/140/~142 sums) to resolve 5/6/8 misreads.
-- `python pipeline.py video log.csv events.json` = fast causal replay (~35 s for the sample).
-
-## v3: momentum (ac6_team2.mp4: led 438-142 at 1:10 with two allies held at ミリ, lost 547-908)
-- ミリ also when AP < 4% sustained >= 6 s (TA not always observed).
-- Drift: P(win) adds DRIFT_RATE(4 pts/s) * sit_slow(EMA 10 s)/100 * min(rem, 90 s).
-  Sample 2 at 1:10: sit -94, P(win) 82% (1:26) -> 34% (1:10) -> 14% (1:06). Sample 1 still 95%+ late.
-- Self slot: during own reboot the dimmed own panel row keeps a faint red plate (`hud.self_down`).
-  Detected slot 2 (sample 1) and slot 3 (sample 2) correctly.
-- Panel warning: "N機がミリ残しされ中（リグループ不可）".
-
-## v4: ac6_team4 (last-second win 949-852) + player
-- Time-up latch waits FINAL_GRACE=2.5 s after 0:00 (last kill points appeared ~0.5 s after 0:00).
-- Points: `canonical()` rewrites multi-kill jumps to a 1-kill confusable variant (467->'808' => 608/609),
-  reads equal to the current value after confusion map back (364->'864'); faded digits skipped (`hud.legible`).
-- Player: file dialog when no source, control bar (-10 / play-pause / +10 / seek drag), keys space, <-/->, j/l.
-  Analyzer = per-tick timeline: reuse results, catch up <=20 s from snapshots, else restart at the seek point.
-- Windows UI test: `win/ui_test.ps1` (not shipped) drives dialog/buttons/keys/drag via Win32 and screenshots.
-
-## Known limits / TODO
-- Constants K_AP/K_DOWN/sigma are hand-set from ONE match: collect 20+ matches, fit logistic model.
-- Coordinates are fixed for 1920x1080 / this HUD layout; other resolutions need scaling.
-- Points OCR misreads 5/6/8 occasionally; offline DP fixes it, realtime needs forward-only filter.
-- Realtime: OBS virtual cam -> same extractor at 2fps (OCR is the CPU hotspot; restrict OCR to on-change).
-- Own-team-left assumption unverified for other recordings.
-
-## v5 — status bar, kill feed, recorder reboot
-
-- Status bar always shown during a match: `スコア{勝ち|同点|負け}・状況{有利|互角|不利}`, or `互角` when both are even
-  (situation threshold ±25). Score/situation mismatches keep the orange/red highlight.
-- `killfeed.py`: reads the bottom-right feed (`撃破 [▮NN]`, `プライオリティ・ターゲット更新 [▮NN]`).
-  The box names the destroyed unit / the new priority target; its colour bar is that unit's team colour.
-  Purple/green is per match, so own colour is read from the left panel number boxes (`hud.own_colour`).
-  Slot digit via OCR only for newly appeared lines. New lines = lines below the previous bottom line.
-  - Destroyed events give per-unit death counts (`deaths`), and are used for the non-priority-kill check
-    (deduplicated against REBOOTING plates, 8 s).
-  - Priority updates from the feed override the yellow `!` pixel heuristic.
-  - Checked on all 4 samples: every destroyed line lines up with a +105..+160 point gain of the other team.
-- Recorder rebooting (dimmed screen): `hud.undim` estimates the dim factor from the white score digits
-  and restores the frame; AP bars, REBOOTING plates, scores and the feed are read from the restored frame
-  when ≥3 AP bars are readable (`restored`), otherwise the previous state is held.
-
-## v6 — ミリ残し rule change
-- ミリ残し bonus (+2/s per enemy unit held at ミリ) now runs until the HOLDING team has regrouped:
-  its rebooting unit is back and none of its own units is at ミリ (or it has nobody down / at ミリ for 3 s),
-  or the held unit is gone. A finished episode is not re-opened for the same held unit.
-- Panel warning text: "▲ 自/敵: N機がミリ残り" (shown whenever a unit is at ミリ). Per-unit destroyed count (×N) removed from the panel.
+- 評価の重みは録画4試合から手で調整した暫定値で、統計的な校正はしていません。
+- 位置取り・射線・誰が誰を狙っているか・弾数などは HUD から読めないため、評価に入っていません。
+- 「プライオリティ以外を攻撃中」は AP の減り方からの推測です（詳細表示のみ）。
+- 実ゲーム PC でのモニター取り込み（フルスクリーン / ボーダーレス）は未検証です。
+- 今後の方針（特徴量の定義、試合データの蓄積、重みの学習、探索）は [docs/EVALUATION.md](docs/EVALUATION.md) の 10 章を参照。
