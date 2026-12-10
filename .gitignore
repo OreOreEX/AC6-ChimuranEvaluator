@@ -1,0 +1,35 @@
+# environments / caches
+.venv/
+__pycache__/
+*.pyc
+
+# recordings and everything generated from them (game footage: never commit)
+data/
+*.mp4
+*.mkv
+rt/
+frames/
+logs/
+*.png
+*.jpg
+!docs/**/*.png
+*.csv
+realtime_log_events.json
+rt_*.json
+overlay_config.json
+
+# Windows package (build with tools/build_win_zip.py)
+*.zip
+win/*.py
+win/overlay/
+win/*_log*
+win/ui_test.ps1
+win/ui_menu.ps1
+
+# one-off investigation scripts
+probe*.py
+debug_crops.py
+debug_feed.py
+crop_*.py
+survey_feed.py
+quicktest.py

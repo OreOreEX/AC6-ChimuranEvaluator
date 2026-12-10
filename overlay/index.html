@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>AC6 評価値 オーバーレイ設定</title>
+<style>
+  body { margin: 0; padding: 20px 28px; background: #18181c; color: #ddd;
+    font-family: "Meiryo", "Yu Gothic UI", "Noto Sans CJK JP", sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 14px; }
+  h2 { font-size: 16px; margin: 22px 0 8px; color: #bbb; }
+  a { color: #c88ee0; }
+  code { background: #2a2a30; padding: 2px 6px; border-radius: 3px; }
+  .cur { display: flex; gap: 18px; align-items: flex-start; background: #222228; padding: 12px; border-radius: 6px; }
+  .cur img { width: 320px; aspect-ratio: 16/9; object-fit: contain; background: #000; border-radius: 4px; }
+  .cur .info div { margin: 3px 0; }
+  .big { font-size: 18px; color: #fff; }
+  .ok { color: #8fd88f; } .warn { color: #ffb040; } .bad { color: #ff7a7a; }
+  .mons { display: flex; flex-wrap: wrap; gap: 14px; }
+  .mon { width: 300px; background: #222228; border: 2px solid #333; border-radius: 6px; padding: 8px;
+    cursor: pointer; transition: border-color .15s; }
+  .mon:hover { border-color: #777; }
+  .mon.sel { border-color: rgb(200,90,220); }
+  .mon img { width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #000; border-radius: 3px; display: block; }
+  .mon .t { margin-top: 6px; display: flex; justify-content: space-between; }
+  .mon .sub { font-size: 12px; color: #999; }
+  button, select { font: inherit; background: #333; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 4px 12px; cursor: pointer; }
+  button:hover { background: #444; }
+  #msg { min-height: 22px; margin-top: 10px; }
+  ul { margin: 6px 0; padding-left: 20px; } li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<h1>AC6 3v3 評価値 オーバーレイ</h1>
+
+<div class="cur">
+  <img id="curimg" alt="">
+  <div class="info">
+    <div>取り込み中</div>
+    <div class="big" id="curlab">--</div>
+    <div id="curstat"></div>
+    <div id="curres"></div>
+    <div id="game" class="sub"></div>
+  </div>
+</div>
+<div id="msg"></div>
+
+<h2>モニターを選ぶ（クリックで即切り替え・次回起動時も同じモニター）</h2>
+<div class="mons" id="mons"></div>
+
+<h2>カメラ入力（OBS仮想カメラ・キャプチャボード）</h2>
+<div>カメラ番号 <select id="cam"><option>0</option><option>1</option><option>2</option><option>3</option></select>
+  <button id="camgo">このカメラに切り替え</button></div>
+
+<h2>表示（ブラウザ / OBS ブラウザソース）</h2>
+<div class="sub">※ 背景透過が効くのは OBS のブラウザソース上だけです。普通のブラウザのウィンドウは透けません。</div>
+<ul>
+  <li><a href="/bar?bg=1" target="_blank">/bar</a> 勝率・状況バー（幅640 × 高さ80、背景透過。<code>?box=0</code> で半透明の下地も消す）</li>
+  <li><a href="/panel" target="_blank">/panel</a> サイドパネル（幅400 × 高さ720、<code>?transparent=1</code> で背景透過）</li>
+  <li><a href="/panel?detail=1" target="_blank">/panel?detail=1</a> 詳細表示（評価値の増減ログ・立ち回りスコア・解析時間も表示。<code>&amp;transparent=1</code> と併用可）</li>
+</ul>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  let current = null;
+
+  function msg(text, cls) { $("msg").textContent = text || ""; $("msg").className = cls || ""; }
+
+  function showCurrent(c) {
+    current = c;
+    $("curlab").textContent = c.label + (c.switching ? "（切り替え中…）" : "");
+    $("curstat").innerHTML = c.ok ? '<span class="ok">● 取り込みOK</span>'
+      : (c.capture_fail ? `<span class="bad">● 画面を取得できません（${c.capture_fail}回失敗）</span>` : '<span class="warn">● 待機中</span>');
+    let r = "";
+    if (!c.aspect_ok) r = `<span class="bad">16:9ではありません。HUDの位置がずれるので正しく読めません</span>`;
+    else if (c.width !== 1920) r = `<span class="warn">1920x1080以外は拡大縮小して読みます（1920x1080推奨）</span>`;
+    $("curres").innerHTML = r;
+    document.querySelectorAll(".mon").forEach((el) =>
+      el.classList.toggle("sel", c.kind === "screen" && +el.dataset.index === c.index));
+  }
+
+  async function post(spec) {
+    msg("切り替え中…");
+    try {
+      const r = await fetch("/source", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(spec) });
+      const j = await r.json();
+      if (!j.ok) { msg("切り替えできませんでした: " + (j.error || r.status), "bad"); return; }
+      showCurrent(j.source);
+      msg(j.source.label + " に切り替えました", "ok");
+    } catch (e) { msg("サーバーに接続できません", "bad"); }
+  }
+
+  async function loadMonitors() {
+    try {
+      const j = await (await fetch("/sources", { cache: "no-store" })).json();
+      const box = $("mons");
+      if (j.error) { box.innerHTML = `<div class="bad">モニター一覧を取得できません: ${j.error}</div>`; }
+      else if (box.dataset.sig !== JSON.stringify(j.monitors)) {
+        box.dataset.sig = JSON.stringify(j.monitors);
+        box.innerHTML = j.monitors.map((m) => `
+          <div class="mon" data-index="${m.index}">
+            <img data-index="${m.index}" alt="">
+            <div class="t"><span>モニター${m.index}${m.primary ? "（メイン）" : ""}</span><span>${m.width}x${m.height}</span></div>
+            <div class="sub">位置 ${m.left}, ${m.top}${Math.abs(m.width / m.height - 16 / 9) > 0.02 ? "・16:9ではありません" : ""}</div>
+          </div>`).join("");
+        box.querySelectorAll(".mon").forEach((el) =>
+          el.addEventListener("click", () => post({ kind: "screen", index: +el.dataset.index })));
+      }
+      showCurrent(j.current);
+    } catch (e) { msg("サーバーに接続できません", "bad"); }
+  }
+
+  function refreshThumbs() {
+    const t = Date.now();
+    document.querySelectorAll(".mon img").forEach((im) => { im.src = `/preview.jpg?kind=screen&index=${im.dataset.index}&t=${t}`; });
+    $("curimg").src = `/preview.jpg?t=${t}`;
+  }
+
+  $("camgo").addEventListener("click", () => post({ kind: "camera", index: +$("cam").value }));
+
+  // live status from the analysis stream
+  const es = new EventSource("/events");
+  es.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.source) showCurrent(m.source);
+    $("game").textContent = m.p == null ? (m.status || "") : `残り ${m.clock}  勝率 ${Math.round(m.p * 100)}%  ${m.pa ?? "-"} - ${m.pe ?? "-"}`;
+  };
+
+  loadMonitors().then(refreshThumbs);
+  setInterval(loadMonitors, 5000);      // monitors plugged in / out
+  setInterval(refreshThumbs, 2000);
+</script>
+</body>
+</html>

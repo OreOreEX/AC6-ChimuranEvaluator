@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>AC6 eval - bar</title>
+<!-- OBS browser source: width 640, height 80, transparent. ?bg=1 dark page for checking, ?box=0 removes the half-transparent backing plate. -->
+<style>
+  html, body { margin: 0; background: transparent; overflow: hidden;
+    font-family: "Meiryo", "Yu Gothic UI", "Noto Sans CJK JP", sans-serif; color: #fff; }
+  body.bg { background: #111; }
+  body.nobox .wrap { background: transparent; }
+  .wrap { box-sizing: border-box; width: 100vw; padding: 8px 14px; background: rgba(20,20,20,.55);
+    border-radius: 6px; transition: opacity .4s; }
+  .idle .wrap { opacity: .35; }
+  .offline .wrap { opacity: .15; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .num { width: 52px; font-size: 20px; font-weight: 700; text-align: center;
+    font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px #000; }
+  .lab { width: 52px; font-size: 13px; color: #ccc; text-align: center; }
+  .track { position: relative; flex: 1; height: 16px; background: rgb(90,200,90); border-radius: 3px; overflow: hidden; }
+  .own { position: absolute; left: 0; top: 0; bottom: 0; width: 50%; background: rgb(200,90,220);
+    transition: width .45s ease-out; }
+  .mid { position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: #fff; }
+  .sit { position: relative; flex: 1; height: 10px; margin-top: 6px; background: rgba(255,255,255,.08); border-radius: 3px; }
+  .sitfill { position: absolute; top: 0; bottom: 0; left: 50%; width: 0; transition: all .45s ease-out; border-radius: 2px; }
+  .sitmid { position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: #fff; }
+  .state { font-size: 13px; text-align: center; margin-top: 4px; min-height: 18px; text-shadow: 0 1px 2px #000; }
+  .warn { color: #ffb040; } .bad { color: #ff7a7a; } .good { color: #e0a8f0; } .poor { color: #9fe09f; }
+</style>
+</head>
+<body class="idle">
+<div class="wrap">
+  <div class="row"><div class="num" id="pa">--</div><div class="track"><div class="own" id="own"></div><div class="mid"></div></div><div class="num" id="pe">--</div></div>
+  <div class="row"><div class="lab">評価値</div><div class="sit"><div class="sitfill" id="sf"></div><div class="sitmid"></div></div><div class="lab" id="sl">--</div></div>
+  <div class="state" id="st"></div>
+</div>
+<script src="common.js"></script>
+<script>
+  const Q = new URLSearchParams(location.search);
+  if (Q.get("bg")) document.body.classList.add("bg");
+  if (Q.get("box") === "0") document.body.classList.add("nobox");   // no dark backing plate
+  const $ = (id) => document.getElementById(id);
+  function show(m) {
+    if (!m) return;
+    if (m.p == null) {
+      document.body.classList.add("idle");
+      $("st").textContent = m.status || ""; $("st").className = "state";
+      return;
+    }
+    document.body.classList.remove("idle");
+    $("own").style.width = (m.p * 100).toFixed(1) + "%";
+    $("pa").textContent = AC6.pct(m.p);
+    $("pe").textContent = AC6.pct(1 - m.p);
+    const s = Math.max(-100, Math.min(100, m.sit_s));
+    const f = $("sf");
+    f.style.width = Math.abs(s) / 2 + "%";
+    f.style.left = (s >= 0 ? 50 : 50 - Math.abs(s) / 2) + "%";   // same as the app: own advantage grows right
+    f.style.background = s >= 0 ? AC6.OWN : AC6.ENEMY;
+    $("sl").textContent = (m.eval >= 0 ? "+" : "") + Math.round(m.eval);
+    $("sl").style.color = m.label === "有利" ? AC6.OWN : (m.label === "不利" ? AC6.ENEMY : "#ccc");
+    $("st").textContent = m.banner;
+    $("st").className = "state " + m.tone;
+  }
+  AC6.connect({ onState: (l) => show(l), onTick: show });
+</script>
+</body>
+</html>

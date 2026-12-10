@@ -1,0 +1,7 @@
+numpy<2.4
+opencv-python
+rapidocr-onnxruntime
+pillow
+av
+sounddevice
+mss

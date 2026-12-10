@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>AC6 eval - panel</title>
+<!-- OBS browser source: width 400, height 720.  Same content as the app's right panel. -->
+<style>
+  html, body { margin: 0; background: #18181c; color: #d2d2d2; overflow: hidden;
+    font-family: "Meiryo", "Yu Gothic UI", "Noto Sans CJK JP", sans-serif; }
+  html.transparent, html.transparent body { background: transparent; }
+  .p { box-sizing: border-box; width: 400px; padding: 8px 12px; }
+  .offline .p { opacity: .4; }
+  .hd { display: flex; justify-content: space-between; font-size: 18px; }
+  .status { font-size: 22px; color: #969696; margin-top: 10px; }
+  .top { display: flex; margin-top: 8px; }
+  .cap { font-size: 14px; color: #aaa; }
+  .big { font-size: 44px; font-weight: 700; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  .pts { margin: 22px 0 0 18px; font-size: 18px; line-height: 1.35; }
+  .sitbox { margin-left: auto; width: 120px; }
+  .sitbar { position: relative; height: 12px; margin: 8px 4px 0; border: 1px solid #464646; }
+  .sitbar .f { position: absolute; top: 1px; bottom: 1px; transition: all .45s ease-out; }
+  .sitbar .m { position: absolute; left: 50%; top: -4px; bottom: -4px; width: 1px; background: #fff; }
+  .sitlab { display: flex; justify-content: space-between; font-size: 13px; color: #828282; margin: 2px 4px 0; }
+  .banner { margin-top: 8px; padding: 4px 10px; font-size: 18px; color: #fff; background: #37373e; }
+  .banner.good { background: #284678; } .banner.poor { background: #502846; }
+  .banner.warn { background: #965a00; } .banner.bad { background: #781e1e; } .banner.final { background: #3c3c46; }
+  svg { display: block; margin-top: 6px; }
+  .legend { font-size: 13px; }
+  .team { display: flex; align-items: flex-start; margin-top: 8px; }
+  .team .nm { width: 78px; font-size: 15px; }
+  .unit { width: 92px; margin-right: 6px; }
+  .apb { height: 13px; border: 1px solid #505050; position: relative; }
+  .apb .a { position: absolute; left: 1px; top: 1px; bottom: 1px; transition: width .4s; }
+  .tag { font-size: 13px; height: 17px; display: flex; justify-content: space-between; }
+  .stat { font-size: 12px; color: #969696; height: 16px; }
+  .brk { text-align: center; font-size: 15px; color: #c8c8c8; margin-top: 4px; }
+  .ps { display: flex; gap: 14px; align-items: baseline; margin-top: 10px; }
+  .w { font-size: 15px; margin-top: 3px; }
+  .ev { font-size: 13px; color: #bebebe; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ev.play { color: rgb(255,190,110); } .ev.eval { color: rgb(120,210,255); } .ev.rec { color: rgb(255,150,200); }
+  html.basic .ps { display: none; }   /* 立ち回りスコア: 詳細表示のみ */
+  .foot { font-size: 12px; color: #787878; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="p">
+  <div class="hd"><span>AC6 3v3 評価値</span><span id="clk"></span></div>
+  <div id="status" class="status">サーバーに接続中…</div>
+  <div id="main" style="display:none">
+    <div class="top">
+      <div><div class="cap">勝率</div><div class="big" id="p">--</div></div>
+      <div class="pts"><div id="pa" style="color:rgb(200,90,220)"></div><div id="pe" style="color:rgb(90,200,90)"></div></div>
+      <div class="sitbox"><div class="cap" id="labcap">評価値</div><div class="big" id="lab" style="font-size:40px">--</div></div>
+    </div>
+    <div class="sitbar"><div class="f" id="sf"></div><div class="m"></div></div>
+    <div class="sitlab"><span>敵有利</span><span>自有利</span></div>
+    <div class="banner" id="banner"></div>
+    <svg id="g" width="376" height="128"></svg>
+    <div class="legend"><span style="color:#f0f0f0">― 勝率</span>　<span style="color:rgb(255,170,60)">― 評価値</span></div>
+    <div id="units"></div>
+    <div class="ps"><span class="cap">立ち回りスコア</span><span id="pla" style="color:rgb(200,90,220);font-size:18px"></span><span id="ple" style="color:rgb(90,200,90);font-size:18px"></span></div>
+    <div id="warns"></div>
+  </div>
+  <div id="evs"></div>
+  <div class="foot" id="foot"></div>
+</div>
+<script src="common.js"></script>
+<script>
+  const q = new URLSearchParams(location.search);
+  if (q.get("transparent")) document.documentElement.classList.add("transparent");
+  const $ = (id) => document.getElementById(id);
+  // ?detail=1: also show evaluation internals (評価値の増減ログ, 立ち回りスコア, study stats, 解析ms)
+  const DETAIL = !!q.get("detail") && q.get("detail") !== "0";
+  if (!DETAIL) document.documentElement.classList.add("basic");
+  const EV_LINES = Math.max(1, Math.min(20, +(q.get("evlines") || 6)));   // ?evlines=N
+  const STATE_COL = { alive: "#e6e6e6", TA: "rgb(120,220,255)", miri: "rgb(255,170,60)", reboot: "rgb(230,60,60)" };
+  let hist = [], events = [], matchNo = null;
+
+  // graph geometry: clock labels in their own strip, plot with an inner margin (100 % never clipped)
+  const GX = 0, GW = 375, LBL = 14, GY = LBL + 1, GH = 110, PAD = 6;
+  let ML = 180;   // match length: 180 (3:00) or 300 (5:00), from the server
+  const sx = (rem) => GX + (1 - Math.min(1, rem / ML)) * GW;
+  const py = (v) => GY + PAD + (1 - v) * (GH - 2 * PAD);
+
+  function drawGraph() {
+    const g = $("g");
+    let s = `<rect x="${GX + .5}" y="${GY + .5}" width="${GW - 1}" height="${GH}" fill="none" stroke="#3c3c3c"/>`;
+    s += `<line x1="${GX}" x2="${GX + GW}" y1="${GY + GH / 2}" y2="${GY + GH / 2}" stroke="#3c3c3c"/>`;
+    const step = ML <= 180 ? 30 : 60, marks = [];
+    for (let m = ML - step; m > 0; m -= step) marks.push(m);
+    for (const m of marks) {
+      const x = sx(m).toFixed(1);
+      s += `<line x1="${x}" x2="${x}" y1="${GY + 2}" y2="${GY + GH - 1}" stroke="#555" stroke-dasharray="2 4"/>`;
+      s += `<text x="${x}" y="11" fill="#828282" font-size="11" text-anchor="middle">${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}</text>`;
+    }
+    // split into runs at time gaps
+    const runs = []; let prev = null;
+    for (const h of hist) {
+      if (prev === null || h[0] - prev > 1.01) runs.push([]);
+      runs[runs.length - 1].push(h); prev = h[0];
+    }
+    for (const r of runs) {
+      if (r.length < 2) continue;
+      const sit = r.map((h) => `${sx(h[1]).toFixed(1)},${py(0.5 + h[3] / 200).toFixed(1)}`).join(" ");
+      const p = r.map((h) => `${sx(h[1]).toFixed(1)},${py(h[2]).toFixed(1)}`).join(" ");
+      s += `<polyline points="${sit}" fill="none" stroke="rgb(255,170,60)" stroke-width="1"/>`;
+      s += `<polyline points="${p}" fill="none" stroke="#f0f0f0" stroke-width="2"/>`;
+    }
+    g.innerHTML = s;
+  }
+
+  function unitsHtml(units) {
+    let s = "";
+    for (const side of ["own", "enemy"]) {
+      const col = side === "own" ? "rgb(255,90,90)" : "rgb(120,220,120)";
+      s += `<div class="team"><div class="nm" style="color:${side === "own" ? AC6.OWN : AC6.ENEMY}">${side === "own" ? "自チーム" : "敵チーム"}</div>`;
+      for (const u of units.filter((u) => u.side === side)) {
+        const w = u.state === "reboot" ? 0 : Math.min(1, u.ap) * 100;
+        const tag = (u.priority ? "！" : "") + u.tag;
+        const tc = u.priority ? "rgb(255,210,0)" : (STATE_COL[u.state] || "#e6e6e6");
+        s += `<div class="unit"><div class="apb"><div class="a" style="width:calc(${w}% - 2px);background:${col}"></div></div>`;
+        s += `<div class="tag"><span style="color:${tc}">${tag}</span><span style="color:#aaa">${u.self ? "録" : ""}</span></div>`;
+        if (DETAIL && u.reboots !== undefined) s += `<div class="stat">REB${u.reboots} 被T${Math.round(u.tgt_rate)}%</div>`;
+        s += `</div>`;
+      }
+      s += `</div>`;
+    }
+    return s;
+  }
+
+  function renderEvents() {
+    const rows = DETAIL ? events.map((e) => [e.text, e.cat || ""])
+                        : events.filter((e) => e.text_basic).map((e) => [e.text_basic, ""]);
+    $("evs").innerHTML = rows.slice(-EV_LINES).map(([t, c]) =>
+      `<div class="ev ${c}" title="${t}">${t}</div>`).join("");
+  }
+
+  function show(m) {
+    if (!m) return;
+    $("clk").textContent = m.rem == null ? "" : m.clock;
+    $("foot").textContent = `入力: ${m.source ? m.source.label : "-"}` + (DETAIL ? `　解析 ${m.proc_avg}ms` : "");
+    if (m.p == null) {
+      $("status").style.display = ""; $("status").textContent = m.status || "";
+      $("main").style.display = "none";
+      return;
+    }
+    $("status").style.display = "none"; $("main").style.display = "";
+    if (m.match_len) ML = m.match_len;
+    $("p").textContent = AC6.pct(m.p);
+    $("p").style.color = m.p >= 0.5 ? AC6.OWN : AC6.ENEMY;
+    $("pa").textContent = `自 ${m.pa ?? "-"}`; $("pe").textContent = `敵 ${m.pe ?? "-"}`;
+    const lc = m.label === "有利" ? AC6.OWN : (m.label === "不利" ? AC6.ENEMY : "#c8c8c8");
+    const sg = (v) => (v >= 0 ? "+" : "") + Math.round(v);
+    $("labcap").textContent = `評価値（${m.label}）`;
+    $("lab").textContent = sg(m.eval); $("lab").style.color = lc;
+    const s = Math.max(-100, Math.min(100, m.sit_s)), f = $("sf");
+    f.style.width = Math.abs(s) / 2 + "%"; f.style.left = (s >= 0 ? 50 : 50 - Math.abs(s) / 2) + "%";
+    f.style.background = lc;
+    $("banner").textContent = m.banner; $("banner").className = "banner " + m.tone;
+    $("units").innerHTML = unitsHtml(m.units);
+    $("pla").textContent = `自 ${m.play_a >= 0 ? "+" : ""}${Math.round(m.play_a)}`;
+    $("ple").textContent = `敵 ${m.play_e >= 0 ? "+" : ""}${Math.round(m.play_e)}`;
+    $("warns").innerHTML = m.warns.filter((w) => DETAIL || !w.detail).map((w) => {
+      const c = w.level === "note" ? "rgb(200,170,90)" : (w.level === "info" ? "rgb(255,210,0)" : (w.team === 0 ? "rgb(255,90,90)" : "rgb(120,220,120)"));
+      return `<div class="w" style="color:${c}">${w.text}</div>`;
+    }).join("");
+    drawGraph();
+  }
+
+  AC6.connect({
+    onState(latest, h, ev) {
+      hist = h; events = ev; matchNo = latest ? latest.match_no : null;
+      renderEvents(); show(latest);
+    },
+    onTick(m) {
+      if (m.match_no !== matchNo) { hist = []; events = []; matchNo = m.match_no; }
+      if (m.p != null && m.rem != null) {
+        hist.push([m.t, m.rem, m.p, m.sit_s]);
+        if (hist.length > 1200) hist.shift();
+      }
+      if (m.events.length) { events.push(...m.events); events = events.slice(-40); renderEvents(); }
+      show(m);
+    },
+  });
+</script>
+</body>
+</html>
