@@ -6,10 +6,13 @@ only.  The analysis core (evalcore / hud / killfeed / pipeline) is used unchange
 
   python overlay_server.py                        # last used input (first run: monitor 1)
   python overlay_server.py --screen 1             # capture monitor 1 (AC6 fullscreen 1920x1080)
+  python overlay_server.py --window armoredcore6.exe   # one application window (Windows, WGC)
   python overlay_server.py --camera 0             # OBS Virtual Camera / capture card
   python overlay_server.py --video rec.mp4        # recording paced in real time (testing)
+  python overlay_server.py --hud                  # also draw win% / evaluation over the game
 
-  http://127.0.0.1:8765/        settings: pick the monitor / camera to capture (switch any time)
+  http://127.0.0.1:8765/        settings: pick the window / monitor / camera (switch any time)
+                                and the on-screen overlay (position / size / opacity)
   http://127.0.0.1:8765/bar     transparent win% / situation bar (OBS browser source)
   http://127.0.0.1:8765/panel   side panel: win%, situation, graph, units, events
   http://127.0.0.1:8765/state   latest state + current-match history (JSON)
@@ -30,6 +33,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import capture
 import evalcore
+import hud_overlay
+import wincap
 from version import __version__
 from evalcore import ALIVE, MIRI, REBOOT, TA, Evaluator
 from pipeline import analyze
@@ -60,6 +65,9 @@ def open_source(spec, speed=1.0, start=0.0):
         return capture.ScreenSource(int(idx))
     if kind == "camera":
         return capture.CameraSource(int(idx))
+    if kind == "window":
+        return wincap.WindowSource(exe=spec.get("exe") or None, title=spec.get("title") or None,
+                                   hwnd=spec.get("hwnd"))
     if kind == "video":
         return capture.VideoSource(spec["path"], speed, start)
     raise ValueError(f"unknown source kind: {kind}")
@@ -101,6 +109,27 @@ class Hub:
         self.clients = []
         self.ticks = self.missed = self.cap_fail = 0
         self.stop = False
+        self.hud = None                          # hud_overlay.HudOverlay (set in main)
+        self._primary = None
+
+    def hud_target(self):
+        """Where the on-screen overlay goes: (rect, visible).  Follows the captured window;
+        with "only when the game is in front" it hides while another app has focus."""
+        s = self.pending or self.src
+        cfg = self.hud.cfg if self.hud else hud_overlay.DEFAULTS
+        fg_h, fg_exe = wincap.foreground()
+        if s.kind == "window":
+            if s.hwnd is None or wincap.is_minimized(s.hwnd):
+                return None, False
+            return s.rect(), (not cfg["fg_only"]) or fg_h == s.hwnd
+        if s.kind == "screen":
+            m = s.mon
+            rect = (m["left"], m["top"], m["width"], m["height"])
+            return rect, (not cfg["fg_only"]) or fg_exe.lower() == wincap.AC6_EXE
+        if self._primary is None:                # camera / video (testing): primary monitor
+            m = next((m for m in capture.list_monitors() if m["primary"]), None) or capture.list_monitors()[0]
+            self._primary = (m["left"], m["top"], m["width"], m["height"])
+        return self._primary, True
 
     # ---- SSE clients
     def subscribe(self):
@@ -136,8 +165,9 @@ class Hub:
         s = self.pending or self.src
         w, h = s.size
         return dict(kind=s.kind, index=getattr(s, "index", None), label=s.label(), width=w, height=h,
-                    aspect_ok=abs(w / max(1, h) - 16 / 9) < 0.02, switching=self.pending is not None,
-                    ok=self.src_ok, capture_fail=self.cap_fail)
+                    aspect_ok=not w or abs(w / max(1, h) - 16 / 9) < 0.02, switching=self.pending is not None,
+                    ok=self.src_ok, capture_fail=self.cap_fail, exe=getattr(s, "exe", None),
+                    status=getattr(s, "status", None))
 
     # ---- analysis loop
     def run(self):
@@ -188,6 +218,8 @@ class Hub:
             self.proc.append(ms)
             self.ticks += 1
             payload = self.build(res, ms)
+            if self.hud is not None:
+                self.hud.update(payload)
             self.broadcast("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n")
             k += 1
 
@@ -313,7 +345,7 @@ def make_handler(hub):
 
         def do_POST(self):
             path = self.path.split("?")[0]
-            if path != "/source":
+            if path not in ("/source", "/hud"):
                 return self._send(404, b"not found", "text/plain")
             # JSON-only + same-origin: a random web page cannot switch the input (CORS preflight)
             origin = self.headers.get("Origin")
@@ -323,8 +355,17 @@ def make_handler(hub):
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 spec = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
-                if spec.get("kind") not in ("screen", "camera"):
-                    raise ValueError("kind must be screen or camera")
+                if not isinstance(spec, dict):
+                    raise ValueError("JSON object expected")
+                if path == "/hud":
+                    return self.post_hud(spec)
+                if spec.get("kind") not in ("screen", "camera", "window"):
+                    raise ValueError("kind must be screen, camera or window")
+                if spec["kind"] == "window":     # only a window that is listed right now
+                    w = next((w for w in wincap.list_windows() if w["hwnd"] == spec.get("hwnd")), None)
+                    if w is None:
+                        raise ValueError("そのウィンドウは見つかりません（閉じられた可能性があります）")
+                    spec = dict(kind="window", hwnd=w["hwnd"], exe=w["exe"], title=w["title"])
                 src = open_source(spec)
             except Exception as e:
                 return self._json(400, dict(ok=False, error=str(e)))
@@ -332,12 +373,25 @@ def make_handler(hub):
             if prev is not None:               # a switch that was not applied yet
                 prev.close()
             cfg = load_config()
-            cfg["source"] = dict(kind=spec["kind"], index=int(spec["index"]))
+            cfg["source"] = dict(kind="window", exe=spec["exe"], title=spec["title"]) \
+                if spec["kind"] == "window" else dict(kind=spec["kind"], index=int(spec["index"]))
             try:
                 save_config(cfg)
             except OSError as e:
                 print(f"[overlay] could not save {CONFIG}: {e}", flush=True)
             return self._json(200, dict(ok=True, source=hub.source_info()))
+
+        def post_hud(self, spec):
+            if hub.hud is None:
+                return self._json(400, dict(ok=False, error="unavailable"))
+            hub.hud.set_cfg({k: spec[k] for k in hud_overlay.DEFAULTS if k in spec})
+            cfg = load_config()
+            cfg["hud"] = {k: hub.hud.cfg[k] for k in hud_overlay.DEFAULTS}
+            try:
+                save_config(cfg)
+            except OSError as e:
+                print(f"[overlay] could not save {CONFIG}: {e}", flush=True)
+            return self._json(200, dict(ok=True, hud=hub.hud.info()))
 
         def do_GET(self):
             path = self.path.split("?")[0]
@@ -352,13 +406,24 @@ def make_handler(hub):
                     mons, err = [], str(e)
                 else:
                     err = None
-                return self._json(200, dict(current=hub.source_info(), monitors=mons, error=err))
+                try:
+                    wins, werr = wincap.list_windows(), None
+                except Exception as e:
+                    wins, werr = [], str(e)
+                return self._json(200, dict(current=hub.source_info(), monitors=mons, error=err,
+                                            windows=wins, windows_error=werr, windows_supported=wincap.IS_WIN,
+                                            hud=hub.hud.info() if hub.hud else None,
+                                            hud_positions=list(hud_overlay.POSITIONS)))
             if path == "/preview.jpg":
                 if not self._local():
                     return self._send(403, b"forbidden", "text/plain")
                 try:
                     if query.get("kind") == "screen":
                         img = capture.grab_monitor(int(query.get("index", 1)))
+                    elif query.get("kind") == "window":
+                        hw = int(query.get("hwnd", 0))
+                        img = wincap.grab_window_thumb(hw) if any(
+                            w["hwnd"] == hw for w in wincap.list_windows()) else None
                     else:
                         img = hub.last_frame
                 except Exception:
@@ -412,6 +477,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     src = ap.add_mutually_exclusive_group()   # none given: last used input, else monitor 1
     src.add_argument("--screen", type=int, help="monitor number to capture (1 = primary)")
+    src.add_argument("--window", help="capture one application window by exe name or title "
+                     "(Windows; e.g. armoredcore6.exe)")
     src.add_argument("--camera", type=int, help="capture device index (OBS Virtual Camera etc.)")
     src.add_argument("--video", help="recording, paced in real time (testing)")
     ap.add_argument("--speed", type=float, default=1.0, help="--video playback speed")
@@ -423,6 +490,8 @@ def main():
     ap.add_argument("--max-seconds", type=float, help="stop after N seconds (tests)")
     ap.add_argument("--textlog", default="auto",
                     help="panel log as text: auto = logs/<source>_<date-time>.txt, none = off, or a path")
+    ap.add_argument("--hud", action="store_true",
+                    help="draw win%% / evaluation over the game (Windows; borderless / windowed game)")
     ap.add_argument("--no-player-stats", action="store_true",
                     help="hide per-player REBOOT count / being-targeted rate (study data)")
     a = ap.parse_args()
@@ -435,6 +504,9 @@ def main():
         spec = dict(kind="camera", index=a.camera)
     elif a.screen is not None:
         spec = dict(kind="screen", index=a.screen)
+    elif a.window:
+        spec = dict(kind="window", exe=a.window) if a.window.lower().endswith(".exe") \
+            else dict(kind="window", title=a.window)
     else:
         spec = load_config().get("source") or dict(kind="screen", index=1)
     try:
@@ -446,7 +518,14 @@ def main():
         source = capture.ScreenSource(1)
     print(f"[overlay] source: {source.describe()}", flush=True)
     hub = Hub(source, a.hz, None if a.self_slot is None else a.self_slot - 1)
-    tl_path = evalcore.textlog_path(a.textlog, a.video or ("camera" if a.camera is not None else "screen"))
+    hcfg = load_config().get("hud") or {}
+    if a.hud:
+        hcfg = dict(hcfg, enabled=True)
+    hub.hud = hud_overlay.HudOverlay(hub.hud_target, hcfg)
+    if hub.hud.cfg["enabled"]:
+        print("[overlay] on-screen overlay: on" if hud_overlay.IS_WIN
+              else "[overlay] on-screen overlay needs Windows; ignored", flush=True)
+    tl_path = evalcore.textlog_path(a.textlog, a.video or source.kind)
     if tl_path:
         # a --video is paced in real time like a live source: stamp with its position, not the clock
         hub.textlog = evalcore.TextLog(tl_path, source=source.describe(), live=not a.video,
@@ -486,6 +565,7 @@ def main():
           f"proc_avg={statistics.mean(pm) if pm else 0:.0f}ms "
           f"p95={sorted(pm)[int(len(pm) * 0.95)] if pm else 0:.0f}ms", flush=True)
     srv.shutdown()
+    hub.hud.close()
     hub.src.close()
 
 

@@ -66,10 +66,12 @@ python realtime.py 0 --live           # キャプチャデバイス（OBS 仮想
 
 ### ライブ / 配信（`overlay_server.py`）
 
-映像は描画せず、評価データだけをブラウザへ送る軽量モードです。
+映像は描画せず、評価データだけをブラウザ（またはゲーム画面の上）へ出す軽量モードです。
 
 ```bash
 python overlay_server.py              # 前回の入力で起動（初回はモニター1）
+python overlay_server.py --window armoredcore6.exe   # AC6 のウィンドウだけを取り込む（Windows）
+python overlay_server.py --window armoredcore6.exe --hud   # さらにゲーム画面の上に勝率・評価値を表示
 python overlay_server.py --screen 2   # モニター2を取り込む
 python overlay_server.py --camera 0   # OBS 仮想カメラ / キャプチャボード
 python overlay_server.py --video match.mp4 --start 40   # 録画を実時間で流してテスト
@@ -77,11 +79,23 @@ python overlay_server.py --video match.mp4 --start 40   # 録画を実時間で�
 
 | URL | 用途 |
 |---|---|
-| `http://127.0.0.1:8765/` | 設定ページ。サムネイル付きでモニターを選び、解析を止めずに切り替え（選択は保存） |
+| `http://127.0.0.1:8765/` | 設定ページ。ウィンドウ / モニター / カメラを選んで解析を止めずに切り替え、ゲーム画面上の表示を設定（どちらも保存） |
 | `/bar` | 勝率・評価値バー（OBS ブラウザソース 640x80、背景透過。`?box=0` で下地も消す） |
 | `/panel` | サイドパネル（400x720）。`?transparent=1` で背景透過、`?detail=1` で詳細表示 |
 | `/state`, `/events` | 最新状態の JSON / SSE ストリーム |
 
+**ウィンドウ指定の取り込み（Windows）**
+- Windows Graphics Capture（OBS の「ウィンドウキャプチャ」と同じ仕組み）で、選んだアプリの画面だけを読みます。上に別のウィンドウが重なっても、別のモニターへ移動しても読めます。
+- 次回起動時は実行ファイル名で探し直し、ゲームを再起動しても自動でつなぎ直します。
+- 最小化中は取り込めません。
+
+**ゲーム画面の上に表示（Windows、`--hud` または設定ページ）**
+- 勝率バーと評価値だけを、ゲームの上に小さく重ねます。クリックはゲームにそのまま届き、フォーカスも奪いません。
+- 位置（スコアバーの上 / タイマーの下 / 左上 / 右上）、大きさ、不透明度、「ゲームが前面のときだけ表示」を設定ページで変えられます。
+- ゲームの表示モードは「ボーダーレス」か「ウィンドウ」にしてください（排他フルスクリーンの上には表示できません）。
+- この表示は画面取り込みに映りません（Windows 10 2004 以降）。モニター取り込みでも解析を邪魔せず、OBS にも映らないので、配信には `/bar` を使ってください。
+
+**表示（ブラウザ / OBS）**
 - 背景透過が効くのは OBS のブラウザソース上だけです（普通のブラウザのウィンドウは透けません）。
 - 設定系 API はループバックからのみ受け付けます。`--host 0.0.0.0` で LAN に公開しても、他の PC から画面サムネイルは見えません。
 
@@ -102,6 +116,8 @@ python tools/build_win_zip.py         # -> ac6-eval-realtime.zip
 | `pipeline.py` | 1 tick 分の解析処理と、録画のオフライン因果リプレイ |
 | `realtime.py` | 録画プレイヤー（tkinter、音声、再生バー、右パネル） |
 | `overlay_server.py`, `capture.py`, `overlay/` | オーバーレイモード（画面 / カメラ / 録画入力、HTTP・SSE、OBS 用ページ） |
+| `wincap.py` | ウィンドウ一覧とウィンドウ指定の取り込み（Windows Graphics Capture） |
+| `hud_overlay.py` | ゲーム画面の上に重ねる表示（最前面・クリック透過・取り込み除外のウィンドウ） |
 | `win/` | Windows 用の起動スクリプトと `requirements.txt` |
 | `extract.py`, `evaluate.py`, `render_overlay.py` | 初期のオフライン解析（参考用） |
 
@@ -117,6 +133,7 @@ python tests/undim_equiv.py data/*.mp4              # 暗転補正の範囲限�
 ```
 
 ブラウザ・GUI のテストには Playwright と X11（Xvfb）を使います（`tests/overlay_*.py`、`tests/x11_ui_test.py`）。
+Windows のウィンドウ取り込みと画面上の表示は、ログオン中のデスクトップで `tests/win_window_test.py <画像> <出力先>` を実行して確かめます。
 
 録画（`data/`）はゲーム映像のためリポジトリに含めていません。検証には次の録画を使いました。
 

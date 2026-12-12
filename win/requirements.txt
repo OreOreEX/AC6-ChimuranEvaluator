@@ -5,3 +5,4 @@ pillow
 av
 sounddevice
 mss
+windows-capture==2.0.1; sys_platform == "win32"

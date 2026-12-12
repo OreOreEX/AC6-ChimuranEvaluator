@@ -53,8 +53,11 @@ Requirements: 1920x1080 16:9 recording/capture, own team on the left panel.
 
 Overlay mode - light weight, for playing / streaming
 -------------------------------------------------------------------
-No video window: the screen is captured twice a second, analyzed, and the result is served to a browser.
-  run_overlay.bat                    capture monitor 1 (AC6 1920x1080 fullscreen/borderless)
+No video window: the screen is captured twice a second, analyzed, and the result is served to a browser
+(and, if you like, drawn over the game).
+  run_overlay.bat                    last used input (first run: monitor 1); change it at http://127.0.0.1:8765/
+  run_overlay.bat --window armoredcore6.exe   capture only the AC6 window (recommended)
+  run_overlay.bat --window armoredcore6.exe --hud   + draw win% / evaluation over the game
   run_overlay.bat --screen 2         capture monitor 2
   run_overlay.bat --camera 0         OBS Virtual Camera / capture card (2-PC setup)
   run_overlay.bat --video C:\x.mp4   recording at real-time pace (to check the views)
@@ -62,4 +65,12 @@ No video window: the screen is captured twice a second, analyzed, and the result
 Views (open in a browser, or add as OBS "Browser" source):
   http://127.0.0.1:8765/bar     win% / situation bar, transparent, 640 x 80
   http://127.0.0.1:8765/panel   side panel, 400 x 720 (?transparent=1 for no background)
+Window capture: reads only the chosen window (Windows Graphics Capture, like OBS "Window Capture"),
+  even when other windows cover it or it moves to another monitor. Not while minimized.
+  The game is found again by its exe name after a restart.
+On-screen overlay (--hud, or "ゲーム画面の上に表示" on the settings page): a small click-through
+  win% / evaluation bar over the game. Position, size, opacity and "only when the game is in front"
+  are set on the settings page. Needs borderless or windowed mode (not exclusive fullscreen).
+  It is hidden from screen capture (Windows 10 2004+), so it never disturbs the analysis and does
+  not show in OBS - use /bar for the stream.
 Stop with Ctrl+C in the console window.

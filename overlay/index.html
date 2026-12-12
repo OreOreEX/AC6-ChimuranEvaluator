@@ -26,6 +26,16 @@
   button, select { font: inherit; background: #333; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 4px 12px; cursor: pointer; }
   button:hover { background: #444; }
   #msg { min-height: 22px; margin-top: 10px; }
+  .wins { display: flex; flex-wrap: wrap; gap: 14px; }
+  .win { width: 240px; background: #222228; border: 2px solid #333; border-radius: 6px; padding: 8px; cursor: pointer; }
+  .win:hover { border-color: #777; } .win.sel { border-color: rgb(200,90,220); }
+  .win.ac6 { border-color: #6a5; } .win.ac6.sel { border-color: rgb(200,90,220); }
+  .win img { width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #000; border-radius: 3px; display: block; }
+  .win .t { margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .win .sub, .sub { font-size: 12px; color: #999; }
+  .hudrow { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+  .hudrow label { display: flex; gap: 6px; align-items: center; }
+  input[type=range] { width: 140px; }
   ul { margin: 6px 0; padding-left: 20px; } li { margin: 4px 0; }
 </style>
 </head>
@@ -43,6 +53,30 @@
   </div>
 </div>
 <div id="msg"></div>
+
+<h2>ゲームのウィンドウを選ぶ（おすすめ・Windows）</h2>
+<div class="sub">選んだアプリの画面だけを取り込みます。上に別のウィンドウが重なっても、別のモニターへ移動しても読めます。最小化中は取り込めません。次回起動時はアプリ（exe名）で自動的に探します。</div>
+<div class="wins" id="wins" style="margin-top:8px"></div>
+<div><button id="winre" style="margin-top:8px">ウィンドウ一覧を更新</button></div>
+
+<h2>ゲーム画面の上に表示（勝率・評価値）</h2>
+<div id="hudbox">
+  <div class="hudrow">
+    <label><input type="checkbox" id="hud_en"> 表示する</label>
+    <label><input type="checkbox" id="hud_fg"> ゲームが前面のときだけ</label>
+  </div>
+  <div class="hudrow">
+    <label>位置 <select id="hud_pos">
+      <option value="top">上（スコアバーの上）</option>
+      <option value="below_timer">タイマーの下</option>
+      <option value="top_left">左上</option>
+      <option value="top_right">右上</option>
+    </select></label>
+    <label>大きさ <input type="range" id="hud_scale" min="0.5" max="2" step="0.1"> <span id="hud_scale_v"></span></label>
+    <label>不透明度 <input type="range" id="hud_op" min="0.2" max="1" step="0.05"> <span id="hud_op_v"></span></label>
+  </div>
+  <div class="sub" id="hud_note">ゲームの表示モードは「ボーダーレス」か「ウィンドウ」にしてください（排他フルスクリーンの上には表示できません）。この表示は画面取り込み・OBS には映りません。配信には下の /bar を使ってください。</div>
+</div>
 
 <h2>モニターを選ぶ（クリックで即切り替え・次回起動時も同じモニター）</h2>
 <div class="mons" id="mons"></div>
@@ -65,11 +99,16 @@
 
   function msg(text, cls) { $("msg").textContent = text || ""; $("msg").className = cls || ""; }
 
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+
   function showCurrent(c) {
     current = c;
     $("curlab").textContent = c.label + (c.switching ? "（切り替え中…）" : "");
     $("curstat").innerHTML = c.ok ? '<span class="ok">● 取り込みOK</span>'
-      : (c.capture_fail ? `<span class="bad">● 画面を取得できません（${c.capture_fail}回失敗）</span>` : '<span class="warn">● 待機中</span>');
+      : (c.capture_fail ? `<span class="bad">● 画面を取得できません（${c.capture_fail}回失敗）</span>`
+        : `<span class="warn">● ${esc(c.status || "待機中")}</span>`);
+    document.querySelectorAll(".win").forEach((el) =>
+      el.classList.toggle("sel", c.kind === "window" && !!c.exe && el.dataset.exe === c.exe));
     let r = "";
     if (!c.aspect_ok) r = `<span class="bad">16:9ではありません。HUDの位置がずれるので正しく読めません</span>`;
     else if (c.width !== 1920) r = `<span class="warn">1920x1080以外は拡大縮小して読みます（1920x1080推奨）</span>`;
@@ -108,13 +147,70 @@
         box.querySelectorAll(".mon").forEach((el) =>
           el.addEventListener("click", () => post({ kind: "screen", index: +el.dataset.index })));
       }
+      showWindows(j);
+      showHud(j.hud);
       showCurrent(j.current);
     } catch (e) { msg("サーバーに接続できません", "bad"); }
   }
 
+  function showWindows(j) {
+    const box = $("wins");
+    if (!j.windows_supported) { box.innerHTML = '<div class="sub">Windows でのみ使えます。</div>'; return; }
+    if (j.windows_error) { box.innerHTML = `<div class="bad">ウィンドウ一覧を取得できません: ${esc(j.windows_error)}</div>`; return; }
+    const sig = JSON.stringify(j.windows.map((w) => [w.hwnd, w.title, w.minimized]));
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.innerHTML = j.windows.length ? j.windows.map((w) => `
+      <div class="win${w.ac6 ? " ac6" : ""}" data-hwnd="${w.hwnd}" data-exe="${esc(w.exe)}" title="${esc(w.title)}">
+        <img data-hwnd="${w.hwnd}" alt="">
+        <div class="t">${w.ac6 ? "★ " : ""}${esc(w.title)}</div>
+        <div class="sub">${esc(w.exe)}・${w.minimized ? "最小化中" : `${w.width}x${w.height}`}</div>
+      </div>`).join("") : '<div class="sub">ウィンドウがありません</div>';
+    box.querySelectorAll(".win").forEach((el) =>
+      el.addEventListener("click", () => post({ kind: "window", hwnd: +el.dataset.hwnd })));
+    // window stills only when the list changes (PrintWindow on a running game is not free)
+    const t = Date.now();
+    box.querySelectorAll(".win img").forEach((im) => { im.src = `/preview.jpg?kind=window&hwnd=${im.dataset.hwnd}&t=${t}`; });
+  }
+
+  let hudBusy = false;
+  function showHud(h) {
+    if (!h) return;
+    if (!h.available) {
+      $("hudbox").querySelectorAll("input,select").forEach((el) => (el.disabled = true));
+      $("hud_note").textContent = "ゲーム画面の上への表示は Windows でのみ使えます。";
+    }
+    if (hudBusy || document.activeElement?.closest?.("#hudbox")) return;   // don't fight the user's edit
+    $("hud_en").checked = h.enabled; $("hud_fg").checked = h.fg_only; $("hud_pos").value = h.pos;
+    $("hud_scale").value = h.scale; $("hud_op").value = h.opacity;
+    $("hud_scale_v").textContent = `×${(+h.scale).toFixed(1)}`; $("hud_op_v").textContent = `${Math.round(h.opacity * 100)}%`;
+    if (h.error) msg("ゲーム画面上の表示でエラー: " + h.error, "bad");
+  }
+
+  async function postHud() {
+    hudBusy = true;
+    const body = { enabled: $("hud_en").checked, fg_only: $("hud_fg").checked, pos: $("hud_pos").value,
+                   scale: +$("hud_scale").value, opacity: +$("hud_op").value };
+    $("hud_scale_v").textContent = `×${body.scale.toFixed(1)}`; $("hud_op_v").textContent = `${Math.round(body.opacity * 100)}%`;
+    try {
+      const r = await fetch("/hud", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const j = await r.json();
+      if (!j.ok) msg("表示設定を変更できませんでした: " + (j.error || r.status), "bad");
+    } catch (e) { msg("サーバーに接続できません", "bad"); }
+    hudBusy = false;
+  }
+  ["hud_en", "hud_fg", "hud_pos"].forEach((id) => $(id).addEventListener("change", postHud));
+  ["hud_scale", "hud_op"].forEach((id) => $(id).addEventListener("change", postHud));
+  ["hud_scale", "hud_op"].forEach((id) => $(id).addEventListener("input", () => {
+    $("hud_scale_v").textContent = `×${(+$("hud_scale").value).toFixed(1)}`;
+    $("hud_op_v").textContent = `${Math.round($("hud_op").value * 100)}%`;
+  }));
+  $("winre").addEventListener("click", loadMonitors);
+
   function refreshThumbs() {
     const t = Date.now();
     document.querySelectorAll(".mon img").forEach((im) => { im.src = `/preview.jpg?kind=screen&index=${im.dataset.index}&t=${t}`; });
+
     $("curimg").src = `/preview.jpg?t=${t}`;
   }
 
