@@ -49,6 +49,19 @@ def _f(x):
         return None
 
 
+def _slots(r):
+    """Per-slot state of one tick (slots 0-2 own, 3-5 enemy) for the action models."""
+    sp = lambda k, f=float: [f(v) if v not in ("", None) else None for v in (r.get(k) or "").split("|")] \
+        if r.get(k) else [None] * 6
+    lk = (r.get("lock") or "").split("|")
+    return dict(states=(r.get("states") or "").split("|") if r.get("states") else [None] * 6,
+                ap=sp("ap_slot"), unit_v=sp("unit_v"), ta_left=sp("ta_left"),
+                priority=int(r["priority"]) if (r.get("priority") or "").isdigit() else None,
+                self_slot=int(r["self_slot"]) if (r.get("self_slot") or "").lstrip("-").isdigit() else None,
+                lock_slot=2 + int(lk[0]) if lk and lk[0].isdigit() and 1 <= int(lk[0]) <= 3 else None,
+                lock_dist=int(lk[1]) if len(lk) > 1 and lk[1].isdigit() else None)
+
+
 def load(root=ROOT):
     """Matches usable for learning: finished (win/loss/draw), not a duplicate, current HUD reader.
     Returns [dict(id, y, rows=[...])], rows = live ticks (not final) with a win rate."""
@@ -92,7 +105,7 @@ def load(root=ROOT):
             z = [(pa - pe) / sig, conv * (g("board") + g("play_adj")) / sig, g("drift") / sig]
             rows.append(dict(
                 t=t, rem=rem, p=min(1 - EPS, max(EPS, p)), d=pa - pe, d20=later - (pa - pe),
-                board=g("board"), lock=1.0 if r.get("lock") else 0.0, z=z,
+                board=g("board"), lock=1.0 if r.get("lock") else 0.0, z=z, raw=_slots(r),
                 x=[g("ap_a") - g("ap_e"), g("down_e") - g("down_a"), g("miri_e") - g("miri_a"),
                    g("ta_a") - g("ta_e"), g("must_pri_enemy") - g("must_pri_own")]))
         if rows:

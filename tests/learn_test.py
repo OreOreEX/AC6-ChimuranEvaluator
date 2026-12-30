@@ -76,4 +76,14 @@ with tempfile.TemporaryDirectory() as root:
     j = json.load(open(p))
     check("saved model", "win_alpha" in j and len(j["board"]["coef"]) == 1 + len(learn.BOARD_FEATS))
 
+import actions  # noqa: E402
+raw = dict(states=["a", "a", "a", "a", "m", "r"], ap=[1, 1, 1, 0.5, 0.1, 0.0], unit_v=[85] * 4 + [-40, -42],
+           ta_left=[1, 1, 1, 0, 0, 0], priority=4, self_slot=1, lock_slot=4, lock_dist=120)
+check("candidates skip rebooting enemies", actions.candidates(raw) == [3, 4], actions.candidates(raw))
+check("phi of a low, priority enemy", actions.phi(raw, 4) == [0.1, 0.0, 1.0, 1.0, -0.4], actions.phi(raw, 4))
+row = dict(raw=raw, d20=10.0, board=0.0, x=[0.0] * 5, t=1.0, rem=100.0, z=[0, 0, 0])
+check("decision read", actions.decisions(dict(rows=[row])) == [(row, 4, [3, 4])])
+raw2 = dict(raw, states=["a", "r", "a", "a", "m", "r"])
+check("no decision while the recorder is down", actions.decisions(dict(rows=[dict(row, raw=raw2)])) == [])
+
 print("RESULT", "OK" if not fails else "FAIL " + ", ".join(fails))

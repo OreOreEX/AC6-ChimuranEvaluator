@@ -145,6 +145,7 @@ python tools/build_win_zip.py         # -> ac6-eval-realtime.zip
 | `steamrec.py` | Steam 録画（MPEG-DASH の分割ファイル）を 1 本の MP4 にまとめる |
 | `lockon.py` | 録画者のロック対象（照準の敵番号と距離）を読む |
 | `learn.py` | データセットから勝率・盤面の補正を学習し、試合単位で検証する |
+| `actions.py` | 録画者がどの敵を狙ったかを手として評価する（検証付き） |
 | `win/` | Windows 用の起動スクリプトと `requirements.txt` |
 | `extract.py`, `evaluate.py`, `render_overlay.py` | 初期のオフライン解析（参考用） |
 
