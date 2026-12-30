@@ -521,7 +521,9 @@ class Slot:
             self.low_ticks = self.low_ticks + 1 if low else 0
             self.low_since = (self.low_since if self.low_since is not None else t) if low else None
             sustained = low and t - self.low_since >= MIRI_SUSTAIN
-            st = MIRI if ((self.low_ticks >= 2 and self.ta_used) or sustained) else ALIVE
+            # straight out of TA with a sliver AP: ミリ at once (else one ALIVE tick: T -> a -> m)
+            st = MIRI if ((self.low_ticks >= 2 and self.ta_used) or sustained
+                          or (low and self.state == TA)) else ALIVE
             if st == MIRI:
                 self.ta_dim = restored and (self.ta_dim or not self.ta_used)
                 self.ta_used = True      # ミリ = after TA, even if the TA itself was not seen
@@ -1010,10 +1012,13 @@ def move_text(m, clock=True):
 
 # ------------------------------------------------------------------ evaluator
 class Evaluator:
-    def __init__(self, self_slot=None):
+    def __init__(self, self_slot=None, slot_plan=None):
+        """slot_plan: {match_no: recorder slot 0-2} known beforehand (offline 2nd pass / labels);
+        a match not in the plan falls back to self_slot / auto-detection."""
         self.match_no = 0
         self.timer_jump = 0
-        self._init_match(self_slot)
+        self.slot_plan = dict(slot_plan or {})
+        self._init_match(self.slot_plan.get(0, self_slot))
 
     def _init_match(self, self_slot=None):
         """Per-match state (called again when a new match starts in the same video)."""
@@ -1268,8 +1273,9 @@ class Evaluator:
             if jump:
                 self.timer_jump += 1
                 if self.timer_jump >= 2:     # two reads agree -> new match
-                    keep = self.self_slot if self.fixed_self else None
+                    keep = self.self_slot if self.fixed_self and not self.slot_plan else None
                     self.match_no += 1
+                    keep = self.slot_plan.get(self.match_no, keep)
                     self.timer_jump = 0
                     self._init_match(keep)
                     self.last_t = t

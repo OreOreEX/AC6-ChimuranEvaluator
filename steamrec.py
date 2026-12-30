@@ -53,7 +53,7 @@ def find_sessions(path):
     heads = []
     for p in found:
         base = re.sub(r"_\d+$", "", os.path.basename(p)) if not _SESSION.match(os.path.basename(p)) else None
-        if base and os.path.isdir(os.path.join(os.path.dirname(p), base)) and \
+        if base and base != os.path.basename(p) and os.path.isdir(os.path.join(os.path.dirname(p), base)) and \
                 is_session_dir(os.path.join(os.path.dirname(p), base)):
             continue                       # a continuation: handled with its head
         heads.append(p)

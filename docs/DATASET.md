@@ -86,7 +86,12 @@ dataset/
 `recording_id`、`match`、`match_no_in_video`、`match_len_s`（180 / 300）、`ticks`（[最初, 最後]）、
 `start_s` / `end_s`（勝率が出始めた / 結果が確定した動画位置）、`seen_from_start`（開始25秒以内から見ているか）、
 `score`（`own` / `enemy`）、`result`（`win` / `loss` / `draw` / `unfinished`）、`recorder_slot`（1〜3）、
-`own_colour`、`eval_model`、`hud_reader`、`app`、`derived_at`、`has_labels`。
+`recorder_slot_from`（`pass1` = 1回目の評価で判明 / `labels` = labels.json / null = 不明）、
+`score_drops`（得点の読み取りが下がった箇所。得点は減らないので、それ以前の読み取りの誤り）、
+`score_values`（試合中に読んだ得点の値。重複検出用）、`own_colour`、`eval_model`、`hud_reader`、`app`、`derived_at`、`has_labels`。
+
+評価は2パスで行う。ライブ表示は録画者が初めて撃破されるまで録画者の機体が分からないが、データセットでは
+1回目で分かった機体（または `labels.json` の `recorder_slot`）を試合の最初から使って評価し直す。
 
 ## derived.csv.gz（評価の結果）
 
@@ -101,6 +106,7 @@ dataset/
 ```json
 {
   "result": "win",
+  "recorder_slot": 2,
   "notes": "残1:10 敵2の撃破は実際は敵3",
   "fixes": [{"video_s": 95.0, "what": "score_enemy", "value": 499}],
   "moves": [{"video_s": 120.5, "verdict": "agree"}]
@@ -116,8 +122,15 @@ docs/EVALUATION.md 5.6）、`move`、`cand`（候補手。好手は null）、`d
 ## index.sqlite
 
 テーブル `matches`（1行1試合）。`result`、`score_own` / `score_enemy`、`match_len_s`、`recorder_slot`、
-`seen_from_start`、`eval_model`、`hud_reader`、`has_labels`、`path` などで絞り込める。
+`seen_from_start`、`eval_model`、`hud_reader`、`has_labels`、`path`、`dup_of` などで絞り込める。
+`dup_of` は同じ試合が別の録画にも入っているとき（最終得点が同じで、途中の得点の値も8割以上一致）、先に登録された方のパス。
+学習には `dup_of is null` の試合だけを使う。
+
+## 一括登録
+
+`python dataset.py build <フォルダ>` は、フォルダの下の Steam 録画（続きのフォルダはまとめる）と動画ファイルをすべて登録する。
+AC6 以外の Steam 録画と60秒未満の録画は飛ばす（`--min-seconds` で変更）。1本が失敗しても残りを続け、最後に件数を出す。
 
 ```sql
-select path, result from matches where match_len_s = 180 and seen_from_start = 1;
+select path, result from matches where match_len_s = 180 and seen_from_start = 1 and dup_of is null;
 ```

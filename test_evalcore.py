@@ -591,6 +591,25 @@ def evalcore_move_text(e):
     return event_text(e)
 
 
+def test_slot_plan_and_ta_to_miri():
+    """Offline 2nd pass: the recorder slot is known from the first tick of each match; a unit
+    leaving TA with a sliver AP goes straight to ミリ (no ALIVE tick in between)."""
+    from evalcore import Evaluator, Slot, TA, MIRI
+    ev = Evaluator(slot_plan={0: 1, 1: 2})
+    assert ev.self_slot == 1 and ev.fixed_self
+    assert Evaluator().self_slot is None
+    s = Slot()
+    seq = []
+    for k in range(6):
+        seq.append(s.update(0.5, False, 1.0, t=k * 0.5))         # TA gauge full
+    for k in range(6, 12):
+        seq.append(s.update(0.01, False, 0.0, t=k * 0.5))        # gauge empty, sliver AP
+    i = seq.index(TA)
+    after = seq[i:]
+    j = next(k for k, x in enumerate(after) if x != TA)
+    assert after[j] == MIRI, seq
+
+
 def test_miri_starts_after_ta_ends():
     """The TA gauge drains ~0.8 -> 0 over ~6 s at AP 0. Below TA_FRAC it is still TA; ミリ only
     once the gauge is empty (ac6_team.mp4 own 2, 153.5-159.75 s)."""

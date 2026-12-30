@@ -92,10 +92,10 @@ def _num(x, fmt="{:.3f}"):
     return "" if x is None or (isinstance(x, float) and math.isnan(x)) else fmt.format(x)
 
 
-def derive(obs_rows, self_slot=None):
+def derive(obs_rows, self_slot=None, slot_plan=None):
     """Run a fresh Evaluator over stored observations (exactly the live path).
     Returns (derived rows, events per tick, per-match info)."""
-    ev = Evaluator(self_slot=self_slot)
+    ev = Evaluator(self_slot=self_slot, slot_plan=slot_plan)
     rows, events, matches = [], [], {}
     for o in obs_rows:
         t = o["n"] / HZ
@@ -125,6 +125,56 @@ def derive(obs_rows, self_slot=None):
         events.append([dict(e, rem=r["rem"], n=o["n"], video_s=o["video_s"], match_no=m,
                             text=evalcore.event_text(dict(e, rem=r["rem"]))) for e in r["events"]])
     return rows, events, matches
+
+
+def derive_offline(obs_rows, rec_dir=None):
+    """Offline evaluation: pass 1 finds each match's recorder slot (the live path learns it only
+    when the recorder is first destroyed, so the early part of a match lacks it); pass 2 re-runs
+    with it known from the first tick.  labels.json "recorder_slot" (1-3) overrides pass 1.
+    Returns (rows, events, matches, slot_source per match_no)."""
+    rows, events, matches = derive(obs_rows)
+    plan, src = {}, {}
+    played = [m for m in sorted(matches) if matches[m]["start_n"] is not None]
+    for k, m in enumerate(played, 1):
+        lab = _labels(rec_dir, f"match{k:02d}") if rec_dir else {}
+        if lab.get("recorder_slot") in (1, 2, 3):
+            plan[m], src[m] = lab["recorder_slot"] - 1, "labels"
+        elif matches[m]["self_slot"] is not None:
+            plan[m], src[m] = matches[m]["self_slot"], "pass1"
+    for m in matches:
+        src.setdefault(m, None)
+    if not plan:
+        return rows, events, matches, src
+    rows, events, matches = derive(obs_rows, slot_plan=plan)
+    return rows, events, matches, src
+
+
+def _labels(rec_dir, name):
+    p = os.path.join(rec_dir, name, "labels.json")
+    if not os.path.exists(p):
+        return {}
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def score_drops(rows):
+    """Readings where a team score went down (scores never decrease: an earlier read was wrong).
+    -> [(video_s, team, before, after)]"""
+    out, last = [], [None, None]
+    ia, ie = DERIVED_COLS.index("pts_a"), DERIVED_COLS.index("pts_e")
+    for r in rows:
+        for k, i in enumerate((ia, ie)):
+            try:
+                v = int(r[i])
+            except (TypeError, ValueError):
+                continue
+            if last[k] is not None and v < last[k]:
+                out.append((float(r[1]), ("own", "enemy")[k], last[k], v))
+            last[k] = v
+    return out
 
 
 # ---- files
@@ -159,7 +209,7 @@ def load_obs(rec_dir):
         return [_from_json(json.loads(line)) for line in f if line.strip()]
 
 
-def write_matches(rec_dir, rec_meta, rows, events, matches):
+def write_matches(rec_dir, rec_meta, rows, events, matches, slot_src=None):
     """Per-match folders.  A match is one that was actually played (win% shown at least once).
     Stale folders (fewer matches after a rebuild) are removed unless they hold labels.json."""
     played = [m for m in sorted(matches) if matches[m]["start_n"] is not None]
@@ -186,6 +236,9 @@ def write_matches(rec_dir, rec_meta, rows, events, matches):
             for mv in moves:
                 f.write(json.dumps(mv, ensure_ascii=False) + "\n")
         os.replace(os.path.join(d, "moves.jsonl.tmp"), os.path.join(d, "moves.jsonl"))
+        drops = score_drops([rows[i] for i in sel])
+        ia, ie = DERIVED_COLS.index("pts_a"), DERIVED_COLS.index("pts_e")
+        seen_vals = [sorted({int(rows[i][c]) for i in sel if str(rows[i][c]).isdigit()}) for c in (ia, ie)]
         fin = info["final"]
         result = None if fin is None or fin["own"] is None or fin["enemy"] is None else \
             ("win" if fin["own"] > fin["enemy"] else ("loss" if fin["own"] < fin["enemy"] else "draw"))
@@ -195,7 +248,10 @@ def write_matches(rec_dir, rec_meta, rows, events, matches):
                     end_s=info.get("end_s"), seen_from_start=bool(
                         info.get("start_rem") is not None and info["start_rem"] >= (info["match_len"] or 180) - 25),
                     score=fin, result=result or "unfinished", recorder_slot=None if info["self_slot"] is None
-                    else info["self_slot"] + 1, own_colour=info["own_colour"],
+                    else info["self_slot"] + 1, recorder_slot_from=(slot_src or {}).get(m),
+                    score_drops=[dict(video_s=v, team=tm, before=a, after=b) for v, tm, a, b in drops],
+                    score_values=dict(own=seen_vals[0], enemy=seen_vals[1]),
+                    own_colour=info["own_colour"],
                     eval_model=EVAL_MODEL, hud_reader=rec_meta["hud_reader"], app=__version__,
                     derived_at=datetime.now().isoformat(timespec="seconds"),
                     has_labels=os.path.exists(os.path.join(d, "labels.json")))
@@ -252,7 +308,9 @@ def build(path, root=ROOT, force=False):
                     observed_at=datetime.now().isoformat(timespec="seconds"),
                     observe_s=round(time.perf_counter() - t0, 1))
     _write_json(meta_p, rec_meta)
-    rows = _derive_and_write(rec_dir, rec_meta, load_obs(rec_dir))      # from the stored file
+    stored = load_obs(rec_dir)
+    rows, _, _ = derive(stored)                       # the live (causal) path from the stored file
+    _derive_and_write(rec_dir, rec_meta, stored)
     k = 3 + len(pipeline.LOG_COLS)
     same = [[str(x) for x in r[3:k]] for r in rows] == [[str(x) for x in r] for r in live_rows]
     print(f"  re-evaluation from stored observations: {'exact' if same else 'DIFFERS (bug)'}", flush=True)
@@ -262,8 +320,8 @@ def build(path, root=ROOT, force=False):
 
 
 def _derive_and_write(rec_dir, rec_meta, obs_rows):
-    rows, events, matches = derive(obs_rows)
-    ms = write_matches(rec_dir, rec_meta, rows, events, matches)
+    rows, events, matches, src = derive_offline(obs_rows, rec_dir)
+    ms = write_matches(rec_dir, rec_meta, rows, events, matches, src)
     rec_meta["eval_model"] = EVAL_MODEL
     rec_meta["matches"] = [m["match"] for m in ms]
     _write_json(os.path.join(rec_dir, "recording.json"), rec_meta)
@@ -290,9 +348,10 @@ def rebuild_index(root=ROOT):
     db.execute("""create table matches (recording_id text, match text, source_name text,
         match_len_s real, start_s real, end_s real, score_own int, score_enemy int, result text,
         recorder_slot int, own_colour text, seen_from_start int, ticks_first int, ticks_last int,
-        hud_reader text, eval_model text, app text, has_labels int, path text,
+        hud_reader text, eval_model text, app text, has_labels int, path text, dup_of text,
         primary key (recording_id, match))""")
     n = 0
+    seen = []                                  # (path, final score, score value sets) of kept matches
     for rid in sorted(os.listdir(root)):
         rp = os.path.join(root, rid, "recording.json")
         if not os.path.isfile(rp):
@@ -304,12 +363,15 @@ def rebuild_index(root=ROOT):
             with open(mp, encoding="utf-8") as f:
                 m = json.load(f)
             sc = m.get("score") or {}
-            db.execute("insert into matches values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            dup = find_duplicate(m, seen)
+            if dup is None:
+                seen.append((os.path.join(rid, name), m))
+            db.execute("insert into matches values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (rid, name, rec["source_name"], m["match_len_s"], m["start_s"], m["end_s"],
                         sc.get("own"), sc.get("enemy"), m["result"], m["recorder_slot"], m["own_colour"],
                         int(m["seen_from_start"]), m["ticks"][0], m["ticks"][1], m["hud_reader"],
                         m["eval_model"], m["app"], int(os.path.exists(os.path.join(root, rid, name, "labels.json"))),
-                        os.path.join(rid, name)))
+                        os.path.join(rid, name), dup))
             n += 1
     db.commit()
     db.close()
@@ -317,13 +379,70 @@ def rebuild_index(root=ROOT):
     return n
 
 
+def find_duplicate(m, seen, min_overlap=0.8):
+    """The same match in two recordings (e.g. an exported clip and the background recording, or
+    two overlapping videos): same final score and mostly the same score values along the way.
+    -> path of the earlier copy, or None."""
+    sc = m.get("score") or {}
+    if sc.get("own") is None or sc.get("enemy") is None:
+        return None
+    sv = m.get("score_values") or {}
+    for path, o in seen:
+        osc = o.get("score") or {}
+        if (osc.get("own"), osc.get("enemy")) != (sc["own"], sc["enemy"]):
+            continue
+        ov = o.get("score_values") or {}
+        sims = []
+        for k in ("own", "enemy"):
+            a, b = set(sv.get(k) or []), set(ov.get(k) or [])
+            if a and b:
+                sims.append(len(a & b) / len(a | b))
+        if sims and min(sims) >= min_overlap:
+            return path
+    return None
+
+
 def list_matches(root=ROOT):
     db = sqlite3.connect(os.path.join(root, "index.sqlite"))
     for r in db.execute("select path, source_name, result, score_own, score_enemy, match_len_s, "
-                        "recorder_slot, seen_from_start, eval_model, has_labels from matches order by path"):
+                        "recorder_slot, seen_from_start, eval_model, has_labels, dup_of from matches order by path"):
         print(f"{r[0]}  {r[1]}  {r[2]} {r[3]}-{r[4]}  {r[5]:.0f}s  slot {r[6]}  "
-              f"{'from start' if r[7] else 'joined late'}  model {r[8]}{'  labels' if r[9] else ''}")
+              f"{'from start' if r[7] else 'joined late'}  model {r[8]}{'  labels' if r[9] else ''}"
+              f"{'  duplicate of ' + r[10] if r[10] else ''}")
     db.close()
+
+
+VIDEO_EXT = (".mp4", ".mkv", ".mov", ".avi", ".webm")
+
+
+def expand_inputs(paths, min_s=60.0):
+    """Bulk registration: a file or a Steam recording folder stays as is; any other folder
+    (gamerecordings, a folder of copied recordings, a folder of videos) expands to every Steam
+    recording (continuations folded in) and every video file under it.  Recordings of another
+    game and ones shorter than min_s are skipped.  -> (inputs, [(path, reason)])"""
+    out, skipped = [], []
+    for p in paths:
+        if os.path.isfile(p) or steamrec.is_session_dir(p) or not os.path.isdir(p):
+            out.append(p)
+            continue
+        for head in steamrec.find_sessions(p):
+            d = steamrec.describe(head)
+            if d.get("appid") and not d.get("ac6"):
+                skipped.append((head, f"another game (appid {d['appid']})"))
+            elif d["chunks"] * 3.0 < min_s:
+                skipped.append((head, f"short ({d['chunks'] * 3:.0f}s)"))
+            else:
+                out.append(head)
+        for root, dirs, files in os.walk(p):
+            dirs[:] = sorted(x for x in dirs if not steamrec.is_session_dir(os.path.join(root, x)))
+            out += [os.path.join(root, f) for f in sorted(files) if f.lower().endswith(VIDEO_EXT)]
+    seen, uniq = set(), []
+    for x in out:
+        k = os.path.abspath(x)
+        if k not in seen:
+            seen.add(k)
+            uniq.append(x)
+    return uniq, skipped
 
 
 def main():
@@ -332,6 +451,8 @@ def main():
     b = sub.add_parser("build")
     b.add_argument("videos", nargs="+")
     b.add_argument("--force", action="store_true")
+    b.add_argument("--min-seconds", type=float, default=60.0,
+                   help="skip Steam recordings shorter than this (default 60)")
     b.add_argument("--out", default=ROOT)
     r = sub.add_parser("reeval")
     r.add_argument("ids", nargs="*")
@@ -342,8 +463,22 @@ def main():
     root = os.path.abspath(a.out)
     os.makedirs(root, exist_ok=True)
     if a.cmd == "build":
-        for v in a.videos:
-            build(v, root, a.force)
+        todo, skipped = expand_inputs(a.videos, min_s=a.min_seconds)
+        for p, why in skipped:
+            print(f"skip {p}: {why}", flush=True)
+        failed = []
+        for k, v in enumerate(todo, 1):
+            print(f"[{k}/{len(todo)}] {v}", flush=True)
+            try:
+                build(v, root, a.force)
+            except Exception as e:            # one bad recording must not stop a bulk run
+                failed.append((v, repr(e)))
+                print(f"  ! failed: {e!r}", flush=True)
+        if len(todo) > 1 or failed:
+            print(f"built {len(todo) - len(failed)}/{len(todo)}, skipped {len(skipped)}, failed {len(failed)}",
+                  flush=True)
+            for v, e in failed:
+                print(f"  failed: {v}: {e}", flush=True)
     elif a.cmd == "reeval":
         ids = a.ids or [d for d in sorted(os.listdir(root)) if os.path.isfile(os.path.join(root, d, "recording.json"))]
         for rid in ids:
