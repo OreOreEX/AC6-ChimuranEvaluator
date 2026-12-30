@@ -51,6 +51,14 @@ Logs: realtime_log.csv, realtime_log_events.json (written when a video is closed
 Requirements: 1920x1080 16:9 recording/capture, own team on the left panel.
 
 
+Steam Game Recording
+-------------------------------------------------------------------
+Steam recordings open directly (no export): File > "Steam 録画を開く…" and pick the recording folder
+(bg_... / clip_...), or pass the folder to run.bat / run_overlay.bat --video / run_dataset.bat.
+Default location: C:\Program Files (x86)\Steam\userdata\<id>\gamerecordings\
+The first open joins the pieces into one MP4 in steam_cache\ (no re-encode; about the size of the
+recording); later opens reuse it. Delete steam_cache\ to free the space.
+
 Dataset - analyse recordings for later study
 -------------------------------------------------------------------
 Drag and drop recordings (.mp4) onto run_dataset.bat. Each recording is saved under dataset\<id>\

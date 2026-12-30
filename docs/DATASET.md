@@ -9,6 +9,9 @@
 - 対象は録画のみ。オーバーレイ（ライブ）の試合は保存しない
 - `dataset/` は git の管理外。動画・スクリーンショット・プレイヤー名は含まない
 
+Steam 録画の録画IDは、変換後の MP4 ではなく元の分割ファイル（映像）から作る（変換した MP4 の中身は PyAV の版で変わるため）。
+バックグラウンド録画は録画中・Steam の削除で中身が変わるので、変わると別の録画として扱われる。試合を残すならクリップにしてから登録する。
+
 ## 原則
 
 1. **重い処理は一度だけ**: 動画のデコードとOCRの結果を `obs.jsonl.gz` に保存する。評価はここから作り直せる
@@ -51,7 +54,7 @@ dataset/
 
 ## recording.json
 
-`recording_id`、`source_name`（元のファイル名）、`source_size`、`width` / `height` / `fps` / `duration_s`、
+`recording_id`、`source_name`（元のファイル名。Steam 録画は録画フォルダ名）、`source_kind`（`file` / `steam`）、`source_size`、`width` / `height` / `fps` / `duration_s`、
 `hz`（2.0）、`ticks`、`hud_reader`、`eval_model`、`app`、`platform`、`opencv`、`observed_at`、`observe_s`（解析にかかった秒数）、`matches`（試合フォルダ名）。
 
 ## obs.jsonl.gz（生の観測）

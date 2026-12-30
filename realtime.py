@@ -36,6 +36,7 @@ from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hud  # noqa: E402
 import evalcore  # noqa: E402
+import steamrec  # noqa: E402
 from version import __version__  # noqa: E402
 from evalcore import Evaluator, TA, MIRI, REBOOT  # noqa: E402
 from pipeline import LOG_COLS, analyze, log_row  # noqa: E402
@@ -900,6 +901,11 @@ class Session:
     """One opened source: player (or capture), analyzer, controls, audio."""
 
     def __init__(self, src, a, audio=True, volume=0.8, muted=False):
+        self.display = os.path.basename(os.path.normpath(str(src)))
+        if self.display.lower() == "session.mpd":
+            self.display = os.path.basename(os.path.dirname(os.path.abspath(src)))
+        if not a.live:
+            src = steamrec.resolve(src, progress=lambda m: print(m, flush=True))   # Steam recording folder -> MP4
         self.src, self.live = src, a.live
         self.hz = a.hz
         self_slot = (a.self_slot - 1) if a.self_slot else None
@@ -934,7 +940,7 @@ class Session:
 
     @property
     def name(self):
-        return os.path.basename(str(self.src))
+        return self.display
 
     def advance(self):
         """Decode what is due and feed the analyzer. Returns False at end of a live source."""
@@ -1233,6 +1239,7 @@ class WindowApp(AppBase):
         mb = tk.Menu(self.root)
         mf = tk.Menu(mb, tearoff=0)
         mf.add_command(label="動画を開く…", accelerator="Ctrl+O", command=self.ask_open)
+        mf.add_command(label="Steam 録画を開く…", command=self.ask_open_steam)
         mf.add_command(label="閉じる", command=self.close_video)
         mf.add_separator()
         mf.add_command(label="終了", accelerator="Q", command=self.quit)
@@ -1303,10 +1310,35 @@ class WindowApp(AppBase):
         init = os.path.join(os.path.expanduser("~"), "Downloads")
         path = filedialog.askopenfilename(
             parent=self.root, title="解析する録画を選択", initialdir=init if os.path.isdir(init) else None,
-            filetypes=[("動画ファイル", "*.mp4 *.mkv *.mov *.avi *.webm"), ("すべてのファイル", "*.*")])
+            filetypes=[("動画ファイル", "*.mp4 *.mkv *.mov *.avi *.webm"), ("Steam 録画", "session.mpd"),
+                       ("すべてのファイル", "*.*")])
         if path:
             self.open(path)
         elif was_playing and self.player() is pl:
+            pl.toggle()
+
+    def ask_open_steam(self):
+        """Steam Game Recording: pick the recording's folder (bg_... / fg_... / clip_...)."""
+        from tkinter import filedialog, messagebox
+        pl = self.player()
+        was_playing = pl is not None and pl.playing
+        if was_playing:
+            pl.toggle()
+        dirs = steamrec.default_dirs()
+        init = os.path.join(dirs[0], "video") if dirs and os.path.isdir(os.path.join(dirs[0], "video")) else \
+            (dirs[0] if dirs else None)
+        path = filedialog.askdirectory(parent=self.root, title="Steam 録画のフォルダを選択（bg_… / clip_…）",
+                                       initialdir=init, mustexist=True)
+        if path:
+            if not steamrec.find_sessions(path):
+                messagebox.showerror("Steam 録画", "このフォルダには Steam 録画（session.mpd / *.m4s）がありません。",
+                                     parent=self.root)
+            else:
+                self.root.title(f"AC6 eval v{__version__} - Steam 録画を変換中…")
+                self.root.update()
+                self.open(path)
+                return
+        if was_playing and self.player() is pl:
             pl.toggle()
 
     def close_video(self):

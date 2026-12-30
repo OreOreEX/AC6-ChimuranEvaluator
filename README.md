@@ -99,6 +99,17 @@ python overlay_server.py --video match.mp4 --start 40   # 録画を実時間で�
 - 背景透過が効くのは OBS のブラウザソース上だけです（普通のブラウザのウィンドウは透けません）。
 - 設定系 API はループバックからのみ受け付けます。`--host 0.0.0.0` で LAN に公開しても、他の PC から画面サムネイルは見えません。
 
+### Steam 録画
+
+Steam のゲーム録画（「録画とスクリーンショット」に入るバックグラウンド録画・クリップ）は、MP4 に書き出さずにそのまま開けます。
+
+- 録画プレイヤー: 「ファイル > Steam 録画を開く…」で録画のフォルダ（`bg_…` / `clip_…`）を選ぶ。「動画を開く…」で `session.mpd` を選んでも開けます
+- コマンド: `python realtime.py <録画フォルダ>`、`python overlay_server.py --video <録画フォルダ>`、`python dataset.py build <録画フォルダ>`
+- 保存場所は既定で `C:\Program Files (x86)\Steam\userdata\<ID>\gamerecordings\`（Steam の「設定 > ゲーム録画」で変えている場合はそちら）
+- 初回だけ、分割されたファイルを再エンコードせずに 1 本の MP4 へまとめます（数秒〜数十秒、`steam_cache/` に録画と同程度の容量）。2 回目からはそれを使います
+- `gamerecordings` などの上位フォルダを選ぶと、中で一番新しい AC6 の録画を開きます
+- バックグラウンド録画は Steam が古い部分から消していくので、残したい試合はクリップにしておくのがおすすめです
+
 ### 録画データセット（`dataset.py`）
 
 録画ごとに、HUD の生の読み取り値と評価の結果を `dataset/` に保存します（評価関数の調整や学習用）。
@@ -130,6 +141,7 @@ python tools/build_win_zip.py         # -> ac6-eval-realtime.zip
 | `wincap.py` | ウィンドウ一覧とウィンドウ指定の取り込み（Windows Graphics Capture） |
 | `hud_overlay.py` | ゲーム画面の上に重ねる表示（最前面・クリック透過・取り込み除外のウィンドウ） |
 | `dataset.py` | 録画データセットの作成・評価の作り直し・目録（`dataset/`） |
+| `steamrec.py` | Steam 録画（MPEG-DASH の分割ファイル）を 1 本の MP4 にまとめる |
 | `win/` | Windows 用の起動スクリプトと `requirements.txt` |
 | `extract.py`, `evaluate.py`, `render_overlay.py` | 初期のオフライン解析（参考用） |
 

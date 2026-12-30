@@ -69,7 +69,8 @@ def open_source(spec, speed=1.0, start=0.0):
         return wincap.WindowSource(exe=spec.get("exe") or None, title=spec.get("title") or None,
                                    hwnd=spec.get("hwnd"))
     if kind == "video":
-        return capture.VideoSource(spec["path"], speed, start)
+        import steamrec
+        return capture.VideoSource(steamrec.resolve(spec["path"]), speed, start)
     raise ValueError(f"unknown source kind: {kind}")
 
 

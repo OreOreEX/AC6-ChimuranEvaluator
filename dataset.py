@@ -28,6 +28,7 @@ import cv2
 
 import evalcore
 import pipeline
+import steamrec
 from evalcore import Evaluator
 from version import DATASET_SCHEMA, EVAL_MODEL, HUD_READER, __version__
 
@@ -203,7 +204,10 @@ def write_matches(rec_dir, rec_meta, rows, events, matches):
 
 
 def build(path, root=ROOT, force=False):
-    rid = recording_id(path)
+    shown = os.path.basename(os.path.normpath(path))
+    path = steamrec.resolve(path)                 # Steam recording folder -> cached MP4
+    head = steamrec.head_of(path)
+    rid = steamrec.source_id(head) if head and os.path.isdir(head) else recording_id(path)
     rec_dir = os.path.join(root, rid)
     meta_p = os.path.join(rec_dir, "recording.json")
     old = None
@@ -231,7 +235,9 @@ def build(path, root=ROOT, force=False):
             if n % 120 == 0:
                 print(f"  {os.path.basename(path)} {vs:6.0f}s", flush=True)
     os.replace(tmp, os.path.join(rec_dir, "obs.jsonl.gz"))
-    rec_meta = dict(schema=DATASET_SCHEMA, recording_id=rid, source_name=os.path.basename(path),
+    steam = head is not None
+    rec_meta = dict(schema=DATASET_SCHEMA, recording_id=rid, source_name=shown if steam else os.path.basename(path),
+                    source_kind="steam" if steam else "file",
                     source_size=os.path.getsize(path), **video_info(path), hz=HZ, ticks=len(obs_rows),
                     hud_reader=HUD_READER, eval_model=EVAL_MODEL, app=__version__,
                     platform=f"{platform.system()} {platform.machine()}", opencv=cv2.__version__,

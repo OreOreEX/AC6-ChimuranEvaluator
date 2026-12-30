@@ -142,6 +142,8 @@ def log_row(r):
 
 def replay(video, log_path, events_path, hz=2.0, text_path=None):
     """Fast offline replay with the exact causal pipeline (no pacing)."""
+    import steamrec
+    video = steamrec.resolve(video)
     W, H = 1920, 1080
     p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", video, "-vf", f"fps={hz},scale={W}:{H}",
                           "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)

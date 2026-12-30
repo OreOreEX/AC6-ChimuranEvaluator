@@ -34,3 +34,4 @@ debug_feed.py
 crop_*.py
 survey_feed.py
 quicktest.py
+steam_cache/
