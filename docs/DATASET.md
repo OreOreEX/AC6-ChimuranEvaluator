@@ -131,7 +131,9 @@ docs/EVALUATION.md 5.6）、`move`、`cand`（候補手。好手は null）、`d
 
 `python dataset.py build <フォルダ>` は、フォルダの下の Steam 録画（続きのフォルダはまとめる）と動画ファイルをすべて登録する。
 AC6 以外の Steam 録画と60秒未満の録画は飛ばす（`--min-seconds` で変更）。
-3v3 以外の試合（1v1 など: 2・3番目の AP バーが出ず、得点が100に届かない）は試合として保存しない。1本が失敗しても残りを続け、最後に件数を出す。
+3v3 以外の試合（1v1 など: 2・3番目の AP バーが出ず、得点が100に届かない）は試合として保存しない。
+3v3 の試合が1つもなかった録画は、`recording.json` に `excluded` を付けて観測を消し、次からは解析しない。
+手で外すときは `python dataset.py exclude <recording_id> --reason "..."`（戻すときは `build --force`）。1本が失敗しても残りを続け、最後に件数を出す。
 
 ```sql
 select path, result from matches where match_len_s = 180 and seen_from_start = 1 and dup_of is null;

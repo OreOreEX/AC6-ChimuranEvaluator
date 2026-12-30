@@ -298,6 +298,9 @@ def build(path, root=ROOT, force=False):
     if os.path.exists(meta_p):
         with open(meta_p, encoding="utf-8") as f:
             old = json.load(f)
+    if old and not force and old.get("excluded"):
+        print(f"{os.path.basename(path)}: excluded ({old['excluded']}), skipped", flush=True)
+        return rid
     if old and not force and old.get("hud_reader") == HUD_READER:
         print(f"{os.path.basename(path)}: known ({rid}), observations up to date", flush=True)
         if old.get("eval_model") != EVAL_MODEL:
@@ -336,6 +339,8 @@ def build(path, root=ROOT, force=False):
     print(f"  re-evaluation from stored observations: {'exact' if same else 'DIFFERS (bug)'}", flush=True)
     print(f"{os.path.basename(path)} -> {rec_dir} ({len(obs_rows)} ticks, "
           f"{time.perf_counter() - t0:.0f}s)", flush=True)
+    if not any(d.startswith("match") for d in os.listdir(rec_dir)):
+        exclude(rec_dir, "no 3v3 team match")      # 1v1 etc.: never analyse this video again
     return rid
 
 
@@ -351,9 +356,28 @@ def _derive_and_write(rec_dir, rec_meta, obs_rows):
     return rows
 
 
+def exclude(rec_dir, reason):
+    """Keep only recording.json, marked excluded: later builds skip the video (no re-analysis) and the
+    recording has no matches.  `build --force` analyses it again."""
+    p = os.path.join(rec_dir, "recording.json")
+    with open(p, encoding="utf-8") as f:
+        rec = json.load(f)
+    rec["excluded"] = reason
+    _write_json(p, rec)
+    for name in os.listdir(rec_dir):
+        q = os.path.join(rec_dir, name)
+        if name.startswith("match") and os.path.isdir(q):
+            shutil.rmtree(q)
+        elif name.startswith("obs.jsonl.gz"):
+            os.remove(q)
+    print(f"{rec.get('source_name')}: excluded ({reason})", flush=True)
+
+
 def reeval(rec_dir):
     with open(os.path.join(rec_dir, "recording.json"), encoding="utf-8") as f:
         rec_meta = json.load(f)
+    if rec_meta.get("excluded"):
+        return None
     print(f"{rec_meta['source_name']}: re-evaluating with model {EVAL_MODEL}", flush=True)
     return _derive_and_write(rec_dir, rec_meta, load_obs(rec_dir))
 
@@ -477,6 +501,10 @@ def main():
     r = sub.add_parser("reeval")
     r.add_argument("ids", nargs="*")
     r.add_argument("--out", default=ROOT)
+    x = sub.add_parser("exclude", help="drop recordings from the dataset (1v1, unrelated videos)")
+    x.add_argument("ids", nargs="+")
+    x.add_argument("--reason", default="excluded by hand")
+    x.add_argument("--out", default=ROOT)
     ls = sub.add_parser("list")
     ls.add_argument("--out", default=ROOT)
     a = ap.parse_args()
@@ -503,7 +531,10 @@ def main():
         ids = a.ids or [d for d in sorted(os.listdir(root)) if os.path.isfile(os.path.join(root, d, "recording.json"))]
         for rid in ids:
             reeval(os.path.join(root, rid))
-    if a.cmd in ("build", "reeval"):
+    elif a.cmd == "exclude":
+        for rid in a.ids:
+            exclude(os.path.join(root, rid), a.reason)
+    if a.cmd in ("build", "reeval", "exclude"):
         print(f"index: {rebuild_index(root)} matches", flush=True)
     list_matches(root)
 
