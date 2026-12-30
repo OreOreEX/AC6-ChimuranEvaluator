@@ -19,4 +19,7 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
 if ($Rest -and $Rest[0] -eq "overlay") {
     $args2 = @($Rest | Select-Object -Skip 1)
     & .venv\Scripts\python.exe overlay_server.py @args2
+} elseif ($Rest -and $Rest[0] -eq "dataset") {
+    $args2 = @($Rest | Select-Object -Skip 1)
+    & .venv\Scripts\python.exe dataset.py @args2
 } elseif ($Rest) { & .venv\Scripts\python.exe realtime.py @Rest } else { & .venv\Scripts\python.exe realtime.py }

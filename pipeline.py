@@ -30,6 +30,20 @@ class _Prof:
 
 
 def analyze(ev, t, img, n, timer_every=4, prof=None):
+    """Observe the HUD on one frame and feed the Evaluator (live / recording / replay path)."""
+    obs = observe(ev, img, n, timer_every, prof)
+    T = _Prof(prof)
+    res = evaluate(ev, t, obs)
+    T("evaluate")
+    return res
+
+
+def observe(ev, img, n, timer_every=4, prof=None, timer_all=False):
+    """HUD readings of one frame -> plain dict (JSON-serialisable): the input of evaluate().
+
+    Uses the evaluator only for what decides WHAT is read: the timer OCR cadence and the kill-feed
+    line tracker (new lines only).  timer_all=True reads the timer on every tick (datasets: the
+    cadence is applied again in evaluate(), so a replay of stored observations is exact)."""
     T = _Prof(prof)
     img = hud.norm(img)
     T("norm")
@@ -58,7 +72,7 @@ def analyze(ev, t, img, n, timer_every=4, prof=None):
         pa = hud.ocr_text(src, hud.PTS_ALLY) if hud.legible(src, hud.PTS_ALLY) else None
         pe = hud.ocr_text(src, hud.PTS_ENEMY) if hud.legible(src, hud.PTS_ENEMY) else None
         T("ocr_pts")
-        if n % ev.timer_every(fast=timer_every) == 0:
+        if timer_all or n % ev.timer_every(fast=timer_every) == 0:
             tm = hud.ocr_text(src, hud.TIMER)
         T("ocr_timer")
     # kill feed: cheap colour/shape scan every tick, OCR of the slot digit only for new lines
@@ -81,11 +95,26 @@ def analyze(ev, t, img, n, timer_every=4, prof=None):
     # recorder's personal SCORE (1 Hz is enough: it only rises at kills)
     sscore = hud.self_score(src) if (n % 2 == 0 and (not dim or restored)) else None
     T("self_score")
-    res = ev.update(t, ap, rb, pa, pe, tm, dim, ta=ta, pri_px=pri, self_hint=self_hint,
-                    restored=restored, feed_events=feed, own_colour=hud.own_colour(src), tgt=tgt,
-                    engage=eng, self_score=sscore)
-    res.update(dim=dim, raw_pa=pa, raw_pe=pe, raw_tm=tm, feed=feed, engage=eng, raw_self_score=sscore)
-    T("evaluate")
+    return dict(n=n, dim=bool(dim), restored=bool(restored), self_hint=self_hint,
+                ap=[float(x) for x in ap], rb=[bool(x) for x in rb], ta=[float(x) for x in ta],
+                pri=[int(x) for x in pri], tgt=None if tgt is None else [int(x) for x in tgt],
+                pa=pa, pe=pe, tm=tm, timer_all=bool(timer_all),
+                feed=[list(f) for f in feed], engage=bool(eng), own_colour=hud.own_colour(src),
+                self_score=sscore)
+
+
+def evaluate(ev, t, obs, timer_every=4):
+    """Feed one observation (observe() output, possibly loaded from a dataset) to the Evaluator."""
+    tm = obs["tm"]
+    if obs.get("timer_all") and obs["n"] % ev.timer_every(fast=timer_every) != 0:
+        tm = None                      # the live cadence: this tick would not have read the timer
+    feed = [tuple(f) for f in obs["feed"]]
+    res = ev.update(t, obs["ap"], obs["rb"], obs["pa"], obs["pe"], tm, obs["dim"], ta=obs["ta"],
+                    pri_px=obs["pri"], self_hint=obs["self_hint"], restored=obs["restored"],
+                    feed_events=feed, own_colour=obs["own_colour"], tgt=obs["tgt"],
+                    engage=obs["engage"], self_score=obs["self_score"])
+    res.update(dim=obs["dim"], raw_pa=obs["pa"], raw_pe=obs["pe"], raw_tm=tm, feed=feed,
+               engage=obs["engage"], raw_self_score=obs["self_score"])
     return res
 
 

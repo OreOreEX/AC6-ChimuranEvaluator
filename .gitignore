@@ -8,6 +8,7 @@ data/
 *.mp4
 *.mkv
 rt/
+dataset/
 frames/
 logs/
 *.png

@@ -1,0 +1,343 @@
+"""Per-recording datasets: the raw HUD observations of a recording plus, per match, what the
+evaluation model made of them.  Layout and columns: docs/DATASET.md.
+
+The expensive part (decoding + OCR) is stored once as raw observations (obs.jsonl.gz).  The
+evaluation (derived.csv.gz, events.jsonl) is rebuilt from them without the video whenever the
+evaluation model changes; human labels (labels.json) are never touched.
+
+  python dataset.py build data/*.mp4     analyse recordings into dataset/<id>/ (skips known ones)
+  python dataset.py build x.mp4 --force  analyse again even if the recording is known
+  python dataset.py reeval               rebuild the evaluation of every recording from obs
+  python dataset.py list                 one line per match (from dataset/index.sqlite)
+"""
+import argparse
+import csv
+import gzip
+import hashlib
+import json
+import math
+import os
+import platform
+import shutil
+import sqlite3
+import sys
+import time
+from datetime import datetime
+
+import cv2
+
+import evalcore
+import pipeline
+from evalcore import Evaluator
+from version import DATASET_SCHEMA, EVAL_MODEL, HUD_READER, __version__
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.join(HERE, "dataset")
+HZ = 2.0
+OWNED = ("meta.json", "derived.csv.gz", "events.jsonl")      # files rebuilt here (labels.json is not)
+
+DERIVED_COLS = ["n", "video_s", "match_no"] + pipeline.LOG_COLS + \
+    ["self_slot", "final", "ap_slot", "unit_v", "ta_left", "out_left"]
+
+
+def recording_id(path):
+    """Content id: size + first/last 8 MB.  Renaming / moving the file keeps the id."""
+    h = hashlib.sha256()
+    size = os.path.getsize(path)
+    h.update(str(size).encode())
+    with open(path, "rb") as f:
+        h.update(f.read(8 << 20))
+        if size > 16 << 20:
+            f.seek(-(8 << 20), os.SEEK_END)
+            h.update(f.read())
+    return h.hexdigest()[:16]
+
+
+def frames(path, hz=HZ):
+    """(n, video_s, BGR frame) at hz, nearest source frame; cv2 only (works on Windows too)."""
+    cap = cv2.VideoCapture(path)
+    if not cap.isOpened():
+        raise RuntimeError(f"cannot open {path}")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    idx, n = -1, 0
+    try:
+        while True:
+            want = int(round(n / hz * fps))
+            while idx < want - 1:
+                if not cap.grab():
+                    return
+                idx += 1
+            ok, img = cap.read()
+            if not ok:
+                return
+            idx += 1
+            yield n, idx / fps, img
+            n += 1
+    finally:
+        cap.release()
+
+
+def video_info(path):
+    cap = cv2.VideoCapture(path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    info = dict(width=int(cap.get(3)), height=int(cap.get(4)), fps=round(fps, 3),
+                duration_s=round((cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0) / fps, 2))
+    cap.release()
+    return info
+
+
+# ---- evaluation of stored observations
+def _num(x, fmt="{:.3f}"):
+    return "" if x is None or (isinstance(x, float) and math.isnan(x)) else fmt.format(x)
+
+
+def derive(obs_rows, self_slot=None):
+    """Run a fresh Evaluator over stored observations (exactly the live path).
+    Returns (derived rows, events per tick, per-match info)."""
+    ev = Evaluator(self_slot=self_slot)
+    rows, events, matches = [], [], {}
+    for o in obs_rows:
+        t = o["n"] / HZ
+        r = pipeline.evaluate(ev, t, o)
+        m = r["match_no"]
+        info = matches.setdefault(m, dict(match_no=m, first_n=o["n"], start_n=None, end_n=None,
+                                          final=None, match_len=None, self_slot=None, own_colour=None))
+        info["last_n"] = o["n"]
+        if r["p"] is not None and info["start_n"] is None:
+            info["start_n"], info["start_s"], info["start_rem"] = o["n"], o["video_s"], r["rem"]
+        if r.get("final") and info["final"] is None:
+            info["final"] = dict(own=r["pa"], enemy=r["pe"])
+            info["end_n"], info["end_s"] = o["n"], o["video_s"]
+        info["match_len"] = r.get("match_len")
+        if r.get("self_slot") is not None:
+            info["self_slot"] = r["self_slot"]
+        cv = ev.colour_votes
+        if any(cv):
+            info["own_colour"] = "green" if cv[1] > cv[0] else "purple"
+        row = [o["n"], f"{o['video_s']:.3f}", m] + pipeline.log_row(r) + [
+            "" if r.get("self_slot") is None else r["self_slot"], int(bool(r.get("final"))),
+            "|".join(_num(s.ap_f) for s in ev.slots),
+            "|".join(_num(v, "{:.1f}") for v in r["unit_v"]),
+            "|".join(str(int(x)) for x in r["ta_left"]),
+            "|".join(_num(v, "{:.1f}") for v in r["out_left"])]
+        rows.append(row)
+        events.append([dict(e, rem=r["rem"], n=o["n"], video_s=o["video_s"], match_no=m,
+                            text=evalcore.event_text(dict(e, rem=r["rem"]))) for e in r["events"]])
+    return rows, events, matches
+
+
+# ---- files
+def _write_gz_csv(path, header, rows):
+    tmp = path + ".tmp"
+    with gzip.open(tmp, "wt", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        w.writerows(rows)
+    os.replace(tmp, path)
+
+
+def _write_json(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def _to_json(o):
+    """Standard JSON (no NaN): an unreadable AP is stored as null."""
+    return dict(o, ap=[None if math.isnan(x) else x for x in o["ap"]])
+
+
+def _from_json(o):
+    o["ap"] = [math.nan if x is None else x for x in o["ap"]]
+    return o
+
+
+def load_obs(rec_dir):
+    with gzip.open(os.path.join(rec_dir, "obs.jsonl.gz"), "rt", encoding="utf-8") as f:
+        return [_from_json(json.loads(line)) for line in f if line.strip()]
+
+
+def write_matches(rec_dir, rec_meta, rows, events, matches):
+    """Per-match folders.  A match is one that was actually played (win% shown at least once).
+    Stale folders (fewer matches after a rebuild) are removed unless they hold labels.json."""
+    played = [m for m in sorted(matches) if matches[m]["start_n"] is not None]
+    keep = set()
+    out = []
+    for k, m in enumerate(played, 1):
+        info = matches[m]
+        name = f"match{k:02d}"
+        keep.add(name)
+        d = os.path.join(rec_dir, name)
+        os.makedirs(d, exist_ok=True)
+        sel = [i for i, r in enumerate(rows) if r[2] == m]
+        _write_gz_csv(os.path.join(d, "derived.csv.gz"), DERIVED_COLS, [rows[i] for i in sel])
+        with open(os.path.join(d, "events.jsonl.tmp"), "w", encoding="utf-8") as f:
+            for i in sel:
+                for e in events[i]:
+                    f.write(json.dumps(e, ensure_ascii=False) + "\n")
+        os.replace(os.path.join(d, "events.jsonl.tmp"), os.path.join(d, "events.jsonl"))
+        fin = info["final"]
+        result = None if fin is None or fin["own"] is None or fin["enemy"] is None else \
+            ("win" if fin["own"] > fin["enemy"] else ("loss" if fin["own"] < fin["enemy"] else "draw"))
+        meta = dict(schema=DATASET_SCHEMA, recording_id=rec_meta["recording_id"], match=name,
+                    match_no_in_video=m, match_len_s=info["match_len"],
+                    ticks=[info["first_n"], info["last_n"]], start_s=info.get("start_s"),
+                    end_s=info.get("end_s"), seen_from_start=bool(
+                        info.get("start_rem") is not None and info["start_rem"] >= (info["match_len"] or 180) - 25),
+                    score=fin, result=result or "unfinished", recorder_slot=None if info["self_slot"] is None
+                    else info["self_slot"] + 1, own_colour=info["own_colour"],
+                    eval_model=EVAL_MODEL, hud_reader=rec_meta["hud_reader"], app=__version__,
+                    derived_at=datetime.now().isoformat(timespec="seconds"),
+                    has_labels=os.path.exists(os.path.join(d, "labels.json")))
+        _write_json(os.path.join(d, "meta.json"), meta)
+        out.append(meta)
+    for name in os.listdir(rec_dir):
+        p = os.path.join(rec_dir, name)
+        if name.startswith("match") and os.path.isdir(p) and name not in keep:
+            if os.path.exists(os.path.join(p, "labels.json")):
+                print(f"  ! {name}: no longer a match but has labels.json - kept", flush=True)
+            else:
+                shutil.rmtree(p)
+    return out
+
+
+def build(path, root=ROOT, force=False):
+    rid = recording_id(path)
+    rec_dir = os.path.join(root, rid)
+    meta_p = os.path.join(rec_dir, "recording.json")
+    old = None
+    if os.path.exists(meta_p):
+        with open(meta_p, encoding="utf-8") as f:
+            old = json.load(f)
+    if old and not force and old.get("hud_reader") == HUD_READER:
+        print(f"{os.path.basename(path)}: known ({rid}), observations up to date", flush=True)
+        if old.get("eval_model") != EVAL_MODEL:
+            reeval(rec_dir)
+        return rid
+    os.makedirs(rec_dir, exist_ok=True)
+    t0 = time.perf_counter()
+    ev = Evaluator()
+    live_rows, obs_rows = [], []                      # live_rows: the interleaved run, for the check
+    tmp = os.path.join(rec_dir, "obs.jsonl.gz.tmp")
+    with gzip.open(tmp, "wt", encoding="utf-8") as f:
+        for n, vs, img in frames(path):
+            o = pipeline.observe(ev, img, n, timer_all=True)
+            o["video_s"] = round(vs, 3)
+            r = pipeline.evaluate(ev, n / HZ, o)      # keeps the feed tracker / match resets in step
+            live_rows.append(pipeline.log_row(r))
+            f.write(json.dumps(_to_json(o), ensure_ascii=False, allow_nan=False) + "\n")
+            obs_rows.append(o)
+            if n % 120 == 0:
+                print(f"  {os.path.basename(path)} {vs:6.0f}s", flush=True)
+    os.replace(tmp, os.path.join(rec_dir, "obs.jsonl.gz"))
+    rec_meta = dict(schema=DATASET_SCHEMA, recording_id=rid, source_name=os.path.basename(path),
+                    source_size=os.path.getsize(path), **video_info(path), hz=HZ, ticks=len(obs_rows),
+                    hud_reader=HUD_READER, eval_model=EVAL_MODEL, app=__version__,
+                    platform=f"{platform.system()} {platform.machine()}", opencv=cv2.__version__,
+                    observed_at=datetime.now().isoformat(timespec="seconds"),
+                    observe_s=round(time.perf_counter() - t0, 1))
+    _write_json(meta_p, rec_meta)
+    rows = _derive_and_write(rec_dir, rec_meta, load_obs(rec_dir))      # from the stored file
+    k = 3 + len(pipeline.LOG_COLS)
+    same = [[str(x) for x in r[3:k]] for r in rows] == [[str(x) for x in r] for r in live_rows]
+    print(f"  re-evaluation from stored observations: {'exact' if same else 'DIFFERS (bug)'}", flush=True)
+    print(f"{os.path.basename(path)} -> {rec_dir} ({len(obs_rows)} ticks, "
+          f"{time.perf_counter() - t0:.0f}s)", flush=True)
+    return rid
+
+
+def _derive_and_write(rec_dir, rec_meta, obs_rows):
+    rows, events, matches = derive(obs_rows)
+    ms = write_matches(rec_dir, rec_meta, rows, events, matches)
+    rec_meta["eval_model"] = EVAL_MODEL
+    rec_meta["matches"] = [m["match"] for m in ms]
+    _write_json(os.path.join(rec_dir, "recording.json"), rec_meta)
+    for m in ms:
+        print(f"  {m['match']}: {m['result']} {m['score']}  {m['match_len_s']:.0f}s match, "
+              f"recorder slot {m['recorder_slot']}", flush=True)
+    return rows
+
+
+def reeval(rec_dir):
+    with open(os.path.join(rec_dir, "recording.json"), encoding="utf-8") as f:
+        rec_meta = json.load(f)
+    print(f"{rec_meta['source_name']}: re-evaluating with model {EVAL_MODEL}", flush=True)
+    return _derive_and_write(rec_dir, rec_meta, load_obs(rec_dir))
+
+
+def rebuild_index(root=ROOT):
+    """dataset/index.sqlite: one row per match, rebuilt from the meta files (always consistent)."""
+    p = os.path.join(root, "index.sqlite")
+    tmp = p + ".tmp"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    db = sqlite3.connect(tmp)
+    db.execute("""create table matches (recording_id text, match text, source_name text,
+        match_len_s real, start_s real, end_s real, score_own int, score_enemy int, result text,
+        recorder_slot int, own_colour text, seen_from_start int, ticks_first int, ticks_last int,
+        hud_reader text, eval_model text, app text, has_labels int, path text,
+        primary key (recording_id, match))""")
+    n = 0
+    for rid in sorted(os.listdir(root)):
+        rp = os.path.join(root, rid, "recording.json")
+        if not os.path.isfile(rp):
+            continue
+        with open(rp, encoding="utf-8") as f:
+            rec = json.load(f)
+        for name in rec.get("matches", []):
+            mp = os.path.join(root, rid, name, "meta.json")
+            with open(mp, encoding="utf-8") as f:
+                m = json.load(f)
+            sc = m.get("score") or {}
+            db.execute("insert into matches values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (rid, name, rec["source_name"], m["match_len_s"], m["start_s"], m["end_s"],
+                        sc.get("own"), sc.get("enemy"), m["result"], m["recorder_slot"], m["own_colour"],
+                        int(m["seen_from_start"]), m["ticks"][0], m["ticks"][1], m["hud_reader"],
+                        m["eval_model"], m["app"], int(os.path.exists(os.path.join(root, rid, name, "labels.json"))),
+                        os.path.join(rid, name)))
+            n += 1
+    db.commit()
+    db.close()
+    os.replace(tmp, p)
+    return n
+
+
+def list_matches(root=ROOT):
+    db = sqlite3.connect(os.path.join(root, "index.sqlite"))
+    for r in db.execute("select path, source_name, result, score_own, score_enemy, match_len_s, "
+                        "recorder_slot, seen_from_start, eval_model, has_labels from matches order by path"):
+        print(f"{r[0]}  {r[1]}  {r[2]} {r[3]}-{r[4]}  {r[5]:.0f}s  slot {r[6]}  "
+              f"{'from start' if r[7] else 'joined late'}  model {r[8]}{'  labels' if r[9] else ''}")
+    db.close()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build")
+    b.add_argument("videos", nargs="+")
+    b.add_argument("--force", action="store_true")
+    b.add_argument("--out", default=ROOT)
+    r = sub.add_parser("reeval")
+    r.add_argument("ids", nargs="*")
+    r.add_argument("--out", default=ROOT)
+    ls = sub.add_parser("list")
+    ls.add_argument("--out", default=ROOT)
+    a = ap.parse_args()
+    root = os.path.abspath(a.out)
+    os.makedirs(root, exist_ok=True)
+    if a.cmd == "build":
+        for v in a.videos:
+            build(v, root, a.force)
+    elif a.cmd == "reeval":
+        ids = a.ids or [d for d in sorted(os.listdir(root)) if os.path.isfile(os.path.join(root, d, "recording.json"))]
+        for rid in ids:
+            reeval(os.path.join(root, rid))
+    if a.cmd in ("build", "reeval"):
+        print(f"index: {rebuild_index(root)} matches", flush=True)
+    list_matches(root)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -99,11 +99,22 @@ python overlay_server.py --video match.mp4 --start 40   # 録画を実時間で�
 - 背景透過が効くのは OBS のブラウザソース上だけです（普通のブラウザのウィンドウは透けません）。
 - 設定系 API はループバックからのみ受け付けます。`--host 0.0.0.0` で LAN に公開しても、他の PC から画面サムネイルは見えません。
 
+### 録画データセット（`dataset.py`）
+
+録画ごとに、HUD の生の読み取り値と評価の結果を `dataset/` に保存します（評価関数の調整や学習用）。
+評価関数を変えても、動画を解析し直さずに結果だけ作り直せます。詳細は [docs/DATASET.md](docs/DATASET.md)。
+
+```bash
+python dataset.py build data/*.mp4   # 録画を解析して保存（登録済みの録画は飛ばす）
+python dataset.py reeval             # 評価だけ作り直す（動画は不要）
+python dataset.py list               # 試合の一覧
+```
+
 ### Windows 配布物
 ```bash
 python tools/build_win_zip.py         # -> ac6-eval-realtime.zip
 ```
-展開して `run.bat`（録画プレイヤー）または `run_overlay.bat`（オーバーレイ）を実行します。
+展開して `run.bat`（録画プレイヤー）、`run_overlay.bat`（オーバーレイ）、`run_dataset.bat`（録画データセット。録画をドラッグ＆ドロップ）を実行します。
 初回は `uv` と依存パッケージを自動で導入します（1〜2分）。
 
 ## 構成
@@ -118,6 +129,7 @@ python tools/build_win_zip.py         # -> ac6-eval-realtime.zip
 | `overlay_server.py`, `capture.py`, `overlay/` | オーバーレイモード（画面 / カメラ / 録画入力、HTTP・SSE、OBS 用ページ） |
 | `wincap.py` | ウィンドウ一覧とウィンドウ指定の取り込み（Windows Graphics Capture） |
 | `hud_overlay.py` | ゲーム画面の上に重ねる表示（最前面・クリック透過・取り込み除外のウィンドウ） |
+| `dataset.py` | 録画データセットの作成・評価の作り直し・目録（`dataset/`） |
 | `win/` | Windows 用の起動スクリプトと `requirements.txt` |
 | `extract.py`, `evaluate.py`, `render_overlay.py` | 初期のオフライン解析（参考用） |
 

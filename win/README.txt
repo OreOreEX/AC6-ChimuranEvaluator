@@ -51,6 +51,15 @@ Logs: realtime_log.csv, realtime_log_events.json (written when a video is closed
 Requirements: 1920x1080 16:9 recording/capture, own team on the left panel.
 
 
+Dataset - analyse recordings for later study
+-------------------------------------------------------------------
+Drag and drop recordings (.mp4) onto run_dataset.bat. Each recording is saved under dataset\<id>\
+(raw HUD readings for the whole recording + the evaluation per match). Known recordings are skipped.
+  run_dataset.bat --reeval     rebuild the evaluation only (after an update; no video needed)
+  run_dataset.bat --list       list the matches
+Videos, screenshots and player names are not stored. Your own notes go in matchNN\labels.json
+(never overwritten). Details: docs/DATASET.md in the repository.
+
 Overlay mode - light weight, for playing / streaming
 -------------------------------------------------------------------
 No video window: the screen is captured twice a second, analyzed, and the result is served to a browser
