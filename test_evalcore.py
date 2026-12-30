@@ -10,7 +10,23 @@ def tick(ev, t, ap, rb=None, ta=None, pri=None, pa="", pe="", tm=None):
 
 def test_valid_gain():
     assert valid_gain(109) and valid_gain(140) and valid_gain(218) and valid_gain(249)
-    assert not valid_gain(10) and not valid_gain(149)
+    assert valid_gain(158)                        # 5:00 matches: single rewards up to ~160
+    assert not valid_gain(10) and not valid_gain(165)
+
+
+def test_point_filter_5min_rewards():
+    from evalcore import PointFilter
+    # a +155 reward is a normal gain: it must move the plausibility base (a stale base made a
+    # later 1662 read get rewritten to 1362)
+    pf = PointFilter()
+    for v in [1500] * 6 + [1655] * 6:
+        pf.update(v)
+    assert pf.value == 1655 and pf.base == 1655, (pf.value, pf.base)
+    # +248 (two kills) must not become a single +158 reward: 1550 -> 1798, not 1708
+    pf = PointFilter()
+    for v in [1550] * 6 + [1798] * 6:
+        pf.update(v)
+    assert pf.value == 1798, pf.value
 
 
 def test_point_filter_rejects_misread():

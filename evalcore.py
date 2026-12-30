@@ -280,7 +280,8 @@ def _confusable(a, b):
     return len(d) == 1 and (d[0] in CONFUSIONS or d[0][::-1] in CONFUSIONS)
 
 
-KILL_MIN, KILL_MAX = 105, 145   # observed per-kill rewards: 108-110 normal, up to ~142 with bonuses
+KILL_MIN, KILL_MAX = 105, 160   # observed per-kill rewards: 108-110 normal, 141-142 common, up to ~160
+KILL_TYPICAL_MAX = 145          # canonical() only rewrites a multi-kill read into a single reward up to this
 
 
 def valid_gain(d):
@@ -337,7 +338,7 @@ def canonical(read, ref):
         if v[0] == "0" and len(v) > 1:
             continue
         k = kills_needed(int(v) - ref)
-        if k == 1:
+        if k == 1 and int(v) - ref <= KILL_TYPICAL_MAX:   # only rewrite into a common single reward
             nsub = sum(x != y for x, y in zip(v, read))
             cands.append((k, nsub, dist(int(v) - ref, k), v))
     return min(cands)[3] if cands else read
