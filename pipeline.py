@@ -12,6 +12,7 @@ import math
 
 import hud
 import killfeed
+import lockon
 import evalcore
 from evalcore import Evaluator
 
@@ -95,12 +96,19 @@ def observe(ev, img, n, timer_every=4, prof=None, timer_all=False):
     # recorder's personal SCORE (1 Hz is enough: it only rises at kills)
     sscore = hud.self_score(src) if (n % 2 == 0 and (not dim or restored)) else None
     T("self_score")
+    # recorder's lock-on target (reticle tag + distance plate); not while the recorder is down
+    own = hud.own_colour(src)
+    cv = getattr(ev, "colour_votes", None)
+    if cv and any(cv):
+        own = "green" if cv[1] > cv[0] else "purple"
+    lk = None if dim else lockon.read(img, {"green": "purple", "purple": "green"}.get(own))
+    T("lock")
     return dict(n=n, dim=bool(dim), restored=bool(restored), self_hint=self_hint,
                 ap=[float(x) for x in ap], rb=[bool(x) for x in rb], ta=[float(x) for x in ta],
                 pri=[int(x) for x in pri], tgt=None if tgt is None else [int(x) for x in tgt],
                 pa=pa, pe=pe, tm=tm, timer_all=bool(timer_all),
                 feed=[list(f) for f in feed], engage=bool(eng), own_colour=hud.own_colour(src),
-                self_score=sscore)
+                self_score=sscore, lock=None if lk is None else [lk["target"], lk["dist"]])
 
 
 def evaluate(ev, t, obs, timer_every=4):

@@ -96,7 +96,8 @@ dataset/
 ## derived.csv.gz（評価の結果）
 
 `n`、`video_s`、`match_no` に続いて `pipeline.LOG_COLS`（勝率 `p_win`、`eval`、`board`、得点、状態、立ち回りスコアなど）、
-さらに `self_slot`、`final`、`ap_slot`（6機のAP、補正後）、`unit_v`（6機の価値）、`ta_left`（TA前）、`out_left`（戦線不在の残り秒数）。
+さらに `self_slot`、`final`、`ap_slot`（6機のAP、補正後）、`unit_v`（6機の価値）、`ta_left`（TA前）、`out_left`（戦線不在の残り秒数）、
+`lock`（録画者のロック対象 `敵番号|距離m`。番号が読めなければ `|距離`、ロックなし・読めなければ空。HUD 読み取り 2 から）。
 6機分の値は `|` 区切り。
 
 ## labels.json（人が付けるラベル・任意）

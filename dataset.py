@@ -38,7 +38,7 @@ HZ = 2.0
 OWNED = ("meta.json", "derived.csv.gz", "events.jsonl", "moves.jsonl")      # files rebuilt here (labels.json is not)
 
 DERIVED_COLS = ["n", "video_s", "match_no"] + pipeline.LOG_COLS + \
-    ["self_slot", "final", "ap_slot", "unit_v", "ta_left", "out_left"]
+    ["self_slot", "final", "ap_slot", "unit_v", "ta_left", "out_left", "lock"]
 
 
 def recording_id(path):
@@ -125,7 +125,8 @@ def derive(obs_rows, self_slot=None, slot_plan=None):
             "|".join(_num(s.ap_f) for s in ev.slots),
             "|".join(_num(v, "{:.1f}") for v in r["unit_v"]),
             "|".join(str(int(x)) for x in r["ta_left"]),
-            "|".join(_num(v, "{:.1f}") for v in r["out_left"])]
+            "|".join(_num(v, "{:.1f}") for v in r["out_left"]),
+            "" if not o.get("lock") else "|".join("" if v is None else str(v) for v in o["lock"])]
         rows.append(row)
         events.append([dict(e, rem=r["rem"], n=o["n"], video_s=o["video_s"], match_no=m,
                             text=evalcore.event_text(dict(e, rem=r["rem"]))) for e in r["events"]])
