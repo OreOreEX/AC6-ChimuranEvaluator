@@ -104,6 +104,11 @@ def derive(obs_rows, self_slot=None, slot_plan=None):
         info = matches.setdefault(m, dict(match_no=m, first_n=o["n"], start_n=None, end_n=None,
                                           final=None, match_len=None, self_slot=None, own_colour=None))
         info["last_n"] = o["n"]
+        info["ticks_n"] = info.get("ticks_n", 0) + 1
+        bars = info.setdefault("bars", [0] * 6)          # raw AP bar seen per slot (mode check)
+        for i, v in enumerate(o["ap"]):
+            if v is not None and not math.isnan(v) and v > 0.02:
+                bars[i] += 1
         if r["p"] is not None and info["start_n"] is None:
             info["start_n"], info["start_s"], info["start_rem"] = o["n"], o["video_s"], r["rem"]
         if r.get("final") and info["final"] is None:
@@ -127,6 +132,17 @@ def derive(obs_rows, self_slot=None, slot_plan=None):
     return rows, events, matches
 
 
+def is_team_match(info, rows, m):
+    """3v3 team battle (scores in the hundreds, three AP bars a side) vs other modes such as 1v1
+    (one bar a side, round wins 1-0): the 2nd/3rd bars of both sides must show up, or the
+    score must reach 100."""
+    n = max(1, info.get("ticks_n", 1))
+    side = [b / n for i, b in enumerate(info.get("bars", [0] * 6)) if i not in (0, 3)]
+    ia, ie = DERIVED_COLS.index("pts_a"), DERIVED_COLS.index("pts_e")
+    top = max([int(r[c]) for r in rows if r[2] == m for c in (ia, ie) if str(r[c]).isdigit()] or [0])
+    return top >= 100 or sum(side) / len(side) >= 0.15
+
+
 def derive_offline(obs_rows, rec_dir=None):
     """Offline evaluation: pass 1 finds each match's recorder slot (the live path learns it only
     when the recorder is first destroyed, so the early part of a match lacks it); pass 2 re-runs
@@ -134,7 +150,7 @@ def derive_offline(obs_rows, rec_dir=None):
     Returns (rows, events, matches, slot_source per match_no)."""
     rows, events, matches = derive(obs_rows)
     plan, src = {}, {}
-    played = [m for m in sorted(matches) if matches[m]["start_n"] is not None]
+    played = [m for m in sorted(matches) if matches[m]["start_n"] is not None and is_team_match(matches[m], rows, m)]
     for k, m in enumerate(played, 1):
         lab = _labels(rec_dir, f"match{k:02d}") if rec_dir else {}
         if lab.get("recorder_slot") in (1, 2, 3):
@@ -212,7 +228,10 @@ def load_obs(rec_dir):
 def write_matches(rec_dir, rec_meta, rows, events, matches, slot_src=None):
     """Per-match folders.  A match is one that was actually played (win% shown at least once).
     Stale folders (fewer matches after a rebuild) are removed unless they hold labels.json."""
-    played = [m for m in sorted(matches) if matches[m]["start_n"] is not None]
+    played = [m for m in sorted(matches) if matches[m]["start_n"] is not None and is_team_match(matches[m], rows, m)]
+    for m in sorted(matches):
+        if matches[m]["start_n"] is not None and m not in played:
+            print(f"  (video match {m}: not a 3v3 team match - not stored)", flush=True)
     keep = set()
     out = []
     for k, m in enumerate(played, 1):

@@ -129,7 +129,8 @@ docs/EVALUATION.md 5.6）、`move`、`cand`（候補手。好手は null）、`d
 ## 一括登録
 
 `python dataset.py build <フォルダ>` は、フォルダの下の Steam 録画（続きのフォルダはまとめる）と動画ファイルをすべて登録する。
-AC6 以外の Steam 録画と60秒未満の録画は飛ばす（`--min-seconds` で変更）。1本が失敗しても残りを続け、最後に件数を出す。
+AC6 以外の Steam 録画と60秒未満の録画は飛ばす（`--min-seconds` で変更）。
+3v3 以外の試合（1v1 など: 2・3番目の AP バーが出ず、得点が100に届かない）は試合として保存しない。1本が失敗しても残りを続け、最後に件数を出す。
 
 ```sql
 select path, result from matches where match_len_s = 180 and seen_from_start = 1 and dup_of is null;
