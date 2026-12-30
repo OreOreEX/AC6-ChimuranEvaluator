@@ -142,6 +142,8 @@ def _rec_text(e):
     k = e["kind"]
     if k == "rec_summary":
         return "録画者まとめ：" + ((e.get("lines") or [""])[0])
+    if k == "rec_move":
+        return "録画者 " + move_text(e)
     if k == "rec_kill":
         sh = f"（{100 * e['share']:.0f}%）" if e.get("share") is not None else ""
         evs = "評価値 不明" if e.get("delta") is None else f"評価値{e['delta']:+d}"
@@ -866,6 +868,146 @@ class RecorderLog:
         return lines
 
 
+class MoveJudge:
+    """録画者の手: fixed candidate moves judged after the fact from what the HUD shows.
+
+    Each judged situation gives one event (kind "rec_move", cat "rec") with a verdict (好手 / 悪手 /
+    疑問手), what happened, the candidate move, and the change of the win probability from the
+    start of the situation to DP_AFTER seconds after its outcome (ΔP: context, not the verdict).
+    Moves that need the recorder's lock-on target (which enemy it shoots) are not judged yet."""
+
+    TA_WIN = 12.0       # after the recorder's terminal armor: watch this long
+    TA_MULTI = 1.5      #   mean target marks >= this = several enemies on it
+    BACK_WIN = 15.0     # destroyed again within this after coming back from REBOOT
+    MIN_REBOOT = 6.0    # a REBOOT shorter than this is a misread flicker (a real one lasts ~10 s)
+    MIN_ALIVE = 2.0     # a new down needs this long alive first (else: the same down, flickering)
+    LATE_REM = 45.0     # endgame: destroyed with <= this left while ahead on score
+    DP_AFTER = 4.0
+    VERDICT_ORDER = ("悪手", "疑問手", "好手")
+
+    def __init__(self):
+        self.hist = deque()             # (t, p)
+        self.state = None
+        self.back_t = None
+        self.since = None               # t of the recorder's last state change REBOOT <-> alive
+        self.ta = None                  # dict(t, marks=[...]) since the recorder's TA
+        self.pending = []               # moves waiting for their ΔP
+        self.moves = []                 # judged moves (for the summary)
+
+    def _p_at(self, t):
+        best = None
+        for (tk, p) in self.hist:
+            if p is not None and (best is None or abs(tk - t) < abs(best[0] - t)):
+                best = (tk, p)
+        return None if best is None else best[1]
+
+    def _add(self, t, rem, verdict, move, cand, t_from, kind, at=None):
+        """at: when the situation happened (default t; an ally kill is reported PAIR_S later)."""
+        self.pending.append(dict(t=t if at is None else at, rem=rem, verdict=verdict, move=move, cand=cand,
+                                 p0=self._p_at(t_from), due=t + self.DP_AFTER, type=kind))
+
+    @staticmethod
+    def _event(t, m):
+        return dict(t=t, team="own", kind="rec_move", cat="rec", delta=0, rem=m["rem"], at_rem=m["rem"],
+                    verdict=m["verdict"],
+                    move=m["move"], cand=m["cand"], dp=m["dp"], type=m["type"], at=m["t"])
+
+    def tick(self, t, rem, p, self_slot, states, tgt, pa, pe, rec_events):
+        out = []
+        self.hist.append((t, p))
+        while self.hist and t - self.hist[0][0] > 40.0:
+            self.hist.popleft()
+        if self_slot is not None:
+            s = self_slot
+            st, prev = states[s], self.state
+            self.state = st
+            marks = tgt[s] if tgt else 0
+            changed = prev is not None and (prev == REBOOT) != (st == REBOOT)
+            held = None if self.since is None else t - self.since
+            if changed:
+                self.since = t
+            if prev == REBOOT and st != REBOOT and (held is None or held >= self.MIN_REBOOT):
+                self.back_t = t
+            if st == TA and prev not in (TA, MIRI, None):
+                self.ta = dict(t=t, marks=[])
+            if self.ta is not None and st != REBOOT:
+                self.ta["marks"].append(marks)
+            if st == REBOOT and prev not in (REBOOT, None) and (held is None or held >= self.MIN_ALIVE):
+                why, cand, kind, t_from, verdict = [], None, None, t - 8.0, "悪手"
+                if self.back_t is not None and t - self.back_t <= self.BACK_WIN:
+                    why.append(f"復帰から{t - self.back_t:.0f}秒で再び撃破")
+                    cand, kind, t_from = "復帰直後は味方と合流してから交戦", "back_down", self.back_t
+                if self.ta is not None and t - self.ta["t"] <= self.TA_WIN:
+                    mk = self.ta["marks"] or [0]
+                    multi = sum(mk) / len(mk) >= self.TA_MULTI
+                    why.append("TA後も複数機に狙われたまま撃破" if multi else "TA後に撃破")
+                    cand = cand or "TA発動後は射線を切って味方側へ後退"
+                    kind = kind or "ta_down"
+                    t_from = min(t_from, self.ta["t"])
+                    if not multi and len(why) == 1:
+                        verdict = "疑問手"
+                if rem is not None and rem <= self.LATE_REM and pa is not None and pe is not None and pa > pe:
+                    why.append("リード中の終盤に撃破")
+                    cand = cand or "交戦を避けて逃げ切る"
+                    kind = kind or "late_down"
+                if why:
+                    self._add(t, rem, verdict, "・".join(why), cand, t_from, kind)
+                self.ta = None
+                self.back_t = None
+            elif self.ta is not None and t - self.ta["t"] > self.TA_WIN:
+                mk = self.ta["marks"]
+                k = max(1, len(mk) // 4)
+                if mk and max(mk[:k]) >= 2 and max(mk[-k:]) <= 1:
+                    self._add(t, rem, "好手", "TA後に複数機の狙いを外して生存", None, self.ta["t"], "ta_escape")
+                self.ta = None
+            if self.back_t is not None and t - self.back_t > self.BACK_WIN:
+                self.back_t = None
+            for e in rec_events:
+                if e.get("kind") == "rec_decoy":
+                    self._add(t, e.get("rem", rem), "好手", f"引きつけ中に味方が{e.get('who') or '敵'}撃破",
+                              None, t - RecorderLog.PAIR_S - 3.0, "decoy", at=t - RecorderLog.PAIR_S)
+                elif e.get("kind") == "rec_free_down":
+                    self._add(t, rem, "疑問手", f"フリー中に{e['who']}が撃破された",
+                              "狙われている味方の援護", t - 8.0, "free_down")
+        for m in list(self.pending):
+            if t >= m["due"] and p is not None:
+                self.pending.remove(m)
+                m["dp"] = None if m["p0"] is None else p - m["p0"]
+                self.moves.append(m)
+                out.append(self._event(t, m))
+        return out
+
+    def flush(self, t, p):
+        """At the final whistle: judge what is still waiting with the final p."""
+        out = []
+        for m in self.pending:
+            m["dp"] = None if (m["p0"] is None or p is None) else p - m["p0"]
+            self.moves.append(m)
+            out.append(self._event(t, m))
+        self.pending = []
+        return out
+
+    def summary(self):
+        if not self.moves:
+            return []
+        cnt = {v: sum(1 for m in self.moves if m["verdict"] == v) for v in ("好手", "悪手", "疑問手")}
+        lines = ["  手の判定: " + " ".join(f"{v}{n}" for v, n in cnt.items() if n)]
+        for m in sorted(self.moves, key=lambda m: (self.VERDICT_ORDER.index(m["verdict"]), m["t"]))[:6]:
+            lines.append("    " + move_text(m))
+        return lines
+
+
+def move_text(m, clock=True):
+    """'悪手: 残0:48 TA後も…（勝率-6%、候補: …）'. The clock is the situation's time (the line
+    itself is logged DP_AFTER seconds later, when ΔP is known)."""
+    dp = "" if m.get("dp") is None else f"勝率{100 * m['dp']:+.0f}%"
+    cand = "" if not m.get("cand") else f"候補: {m['cand']}"
+    tail = "、".join(x for x in (dp, cand) if x)
+    rem = m.get("at_rem", m.get("rem"))
+    clk = f"残{clock_text(rem)} " if clock and rem is not None else ""
+    return f"{m['verdict']}: {clk}{m['move']}" + (f"（{tail}）" if tail else "")
+
+
 # ------------------------------------------------------------------ evaluator
 class Evaluator:
     def __init__(self, self_slot=None):
@@ -927,6 +1069,8 @@ class Evaluator:
         self.eval_anchor = None
         self.rec = RecorderLog()            # the recorder's own actions vs the 評価値
         self.rec_prev = None                # (unit_v, states, pa) of the previous tick
+        self.moves = MoveJudge()            # the recorder's moves: 好手 / 悪手 / 疑問手
+        self._move_in = None
 
     @staticmethod
     def team_slots(team):
@@ -1356,7 +1500,9 @@ class Evaluator:
             pv, ps, ppa = self.rec_prev if self.rec_prev else (None, states, self.pa.value)
             gain = (self.pa.value - ppa) if (self.pa.value is not None and ppa is not None) else 0
             tg = [(sorted(sl.tgt)[len(sl.tgt) // 2] if sl.tgt else 0) for sl in self.slots]
-            self.events += self.rec.tick(self, t, rem, self_score, gain, pv, unit_v, ps, states, tg)
+            rec_ev = self.rec.tick(self, t, rem, self_score, gain, pv, unit_v, ps, states, tg)
+            self.events += rec_ev
+            self._move_in = (rem, states, tg, rec_ev)
             self.rec_prev = (list(unit_v), list(states), self.pa.value)
 
         out = dict(t=t, pa=self.pa.value, pe=self.pe.value, ap_a=ap_sum[0], ap_e=ap_sum[1],
@@ -1412,9 +1558,11 @@ class Evaluator:
                     if self.miri_open[atk]:
                         self._close_miri(atk, t, "miri_end")
                     self._close_pri_ignore(atk, t)
+                self.events += self.moves.flush(t, self.final["p"])
+                self._move_in = None
                 rl = self.rec.summary(self.self_slot, self.pa.value,
                                       tgt_rate=[100.0 * sl.tgt_s / self.match_len for sl in self.slots]
-                                      if PLAYER_STATS else None)
+                                      if PLAYER_STATS else None) + self.moves.summary()
                 self.events.append(dict(t=t, team="own", kind="rec_summary", cat="rec", delta=0,
                                         lines=rl))
                 out["events"] = out["events"] + self.events
@@ -1435,4 +1583,9 @@ class Evaluator:
             out["p"] = phi((d + conv * sit + drift) / (SIGMA_RATE * math.sqrt(r) + SIGMA_FLOOR))
             out["behind_but_ahead"] = d < 0 and sit_idx >= SIT_LABEL
             out["ahead_but_behind"] = d > 0 and sit_idx <= -SIT_LABEL
+        if self._move_in is not None:
+            mrem, mst, mtg, mev = self._move_in
+            self._move_in = None
+            out["events"] = out["events"] + self.moves.tick(t, mrem, out["p"], self.self_slot, mst, mtg,
+                                                            self.pa.value, self.pe.value, mev)
         return out

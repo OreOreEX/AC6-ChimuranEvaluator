@@ -528,6 +528,69 @@ def test_recorder_decoy_and_free_down():
     assert any("要確認・フリー中の味方被撃破 1回 評価値-80" in s for s in lines), lines
 
 
+def test_move_judge():
+    """録画者の手: re-destroyed soon after coming back, destroyed after TA while several enemies
+    aimed at it, escaping after TA, endgame down while ahead; flickers are not moves."""
+    from evalcore import MoveJudge, REBOOT, TA, MIRI, ALIVE
+
+    def run(seq, pa=100, pe=50, rem0=170.0, p=0.5):
+        """seq: list of (seconds, state, marks) segments for the recorder (own 3)."""
+        mj, out, t = MoveJudge(), [], 0.0
+        for dur, st, mk in seq:
+            end = t + dur
+            while t < end - 1e-9:
+                states = [ALIVE] * 6
+                states[2] = st
+                out += mj.tick(t, rem0 - t, p, 2, states, [0, 0, mk, 0, 0, 0], pa, pe, [])
+                t += 0.5
+        out += mj.flush(t, p)
+        return out, mj
+
+    out, _ = run([(5, ALIVE, 0), (10, REBOOT, 0), (8, ALIVE, 1), (10, REBOOT, 0), (5, ALIVE, 0)])
+    assert [e["type"] for e in out] == ["back_down"] and out[0]["verdict"] == "悪手", out
+    assert "復帰から8秒で再び撃破" in out[0]["move"] and out[0]["at_rem"] == 170 - 23, out
+    out, _ = run([(5, ALIVE, 0), (10, REBOOT, 0), (20, ALIVE, 0), (10, REBOOT, 0)])
+    assert out == [], out                                   # back long ago: no move
+    out, _ = run([(5, ALIVE, 1), (4, TA, 2), (3, MIRI, 2), (10, REBOOT, 0)])
+    assert len(out) == 1 and out[0]["type"] == "ta_down" and out[0]["verdict"] == "悪手", out
+    assert out[0]["move"] == "TA後も複数機に狙われたまま撃破", out
+    out, _ = run([(5, ALIVE, 0), (4, TA, 0), (3, MIRI, 1), (10, REBOOT, 0)])
+    assert len(out) == 1 and out[0]["verdict"] == "疑問手" and out[0]["move"] == "TA後に撃破", out
+    out, _ = run([(5, ALIVE, 0), (3, TA, 2), (3, MIRI, 2), (8, MIRI, 0), (5, MIRI, 0)])
+    assert [e["type"] for e in out] == ["ta_escape"] and out[0]["verdict"] == "好手", out
+    out, _ = run([(5, ALIVE, 0), (10, REBOOT, 0)], rem0=40.0)
+    assert len(out) == 1 and out[0]["type"] == "late_down", out
+    out, _ = run([(5, ALIVE, 0), (10, REBOOT, 0)], rem0=40.0, pa=50, pe=100)
+    assert out == [], out                                   # behind: a late down is not this move
+    # REBOOT flicker (1 s) inside a real reboot: no "re-destroyed 0 s after coming back"
+    out, _ = run([(5, ALIVE, 0), (4, REBOOT, 0), (1, ALIVE, 0), (6, REBOOT, 0), (5, ALIVE, 0)], rem0=170.0)
+    assert out == [], out
+    # ΔP: from the situation start to DP_AFTER after the outcome
+    mj = MoveJudge()
+    states = [ALIVE] * 6
+    for k in range(40):
+        t = k * 0.5
+        st = list(states)
+        if t >= 2:
+            st[2] = TA
+        if t >= 6:
+            st[2] = REBOOT
+        out = mj.tick(t, 100 - t, 0.6 - 0.01 * k, 2, st, [0, 0, 2, 0, 0, 0], 10, 10, [])
+        if out:
+            # start = 8 s before the down or the TA start, whichever is earlier (here: t=0, p 0.6)
+            assert out[0]["dp"] is not None and abs(out[0]["dp"] - (-0.01 * k)) < 1e-9, (k, out)
+            assert out[0]["t"] == 6.0 + MoveJudge.DP_AFTER, out
+            break
+    else:
+        raise AssertionError("no move")
+    assert "勝率-" in evalcore_move_text(out[0]) and "候補: TA発動後は射線を切って味方側へ後退" in evalcore_move_text(out[0])
+
+
+def evalcore_move_text(e):
+    from evalcore import event_text
+    return event_text(e)
+
+
 def test_miri_starts_after_ta_ends():
     """The TA gauge drains ~0.8 -> 0 over ~6 s at AP 0. Below TA_FRAC it is still TA; ミリ only
     once the gauge is empty (ac6_team.mp4 own 2, 153.5-159.75 s)."""

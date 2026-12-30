@@ -35,7 +35,7 @@ from version import DATASET_SCHEMA, EVAL_MODEL, HUD_READER, __version__
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "dataset")
 HZ = 2.0
-OWNED = ("meta.json", "derived.csv.gz", "events.jsonl")      # files rebuilt here (labels.json is not)
+OWNED = ("meta.json", "derived.csv.gz", "events.jsonl", "moves.jsonl")      # files rebuilt here (labels.json is not)
 
 DERIVED_COLS = ["n", "video_s", "match_no"] + pipeline.LOG_COLS + \
     ["self_slot", "final", "ap_slot", "unit_v", "ta_left", "out_left"]
@@ -178,6 +178,14 @@ def write_matches(rec_dir, rec_meta, rows, events, matches):
                 for e in events[i]:
                     f.write(json.dumps(e, ensure_ascii=False) + "\n")
         os.replace(os.path.join(d, "events.jsonl.tmp"), os.path.join(d, "events.jsonl"))
+        vs = {r[0]: float(r[1]) for r in rows}                  # tick n -> video seconds
+        moves = [dict(video_s=vs.get(int(round(e["at"] * HZ))), **{k: e[k] for k in (
+                    "at_rem", "verdict", "type", "move", "cand", "dp")}, text=e["text"])
+                 for i in sel for e in events[i] if e["kind"] == "rec_move"]
+        with open(os.path.join(d, "moves.jsonl.tmp"), "w", encoding="utf-8") as f:
+            for mv in moves:
+                f.write(json.dumps(mv, ensure_ascii=False) + "\n")
+        os.replace(os.path.join(d, "moves.jsonl.tmp"), os.path.join(d, "moves.jsonl"))
         fin = info["final"]
         result = None if fin is None or fin["own"] is None or fin["enemy"] is None else \
             ("win" if fin["own"] > fin["enemy"] else ("loss" if fin["own"] < fin["enemy"] else "draw"))

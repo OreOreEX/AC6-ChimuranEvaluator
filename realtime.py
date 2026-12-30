@@ -481,7 +481,19 @@ class Panel:
         foot = H - 62                          # footer (seek note + perf) starts here
         y = y + 4
         nfit = max(0, min(EVENT_LINES, (foot - y) // 18))
-        evs = evs[-nfit:] if nfit else []
+        # long lines (e.g. 録画者の手 with its candidate) wrap; continuation lines are indented
+        maxw = SIDE - 24
+        vis = []
+        for txt, cat in evs:
+            line, first = "", True
+            for ch in txt:
+                if d.textlength(line + ch, font=F[13]) > maxw - (0 if first else 14):
+                    vis.append((line if first else "  " + line, cat))
+                    line, first = ch, False
+                else:
+                    line += ch
+            vis.append((line if first else "  " + line, cat))
+        evs = vis[-nfit:] if nfit else []
         y = max(y, foot - 18 * len(evs))      # newest line sits just above the footer
         for txt, cat in evs:
             d.text((12, y), txt, font=F[13], fill=EVENT_RGB.get(cat, (190, 190, 190)))

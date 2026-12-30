@@ -32,7 +32,7 @@ dataset/
       derived.csv.gz            評価の結果（1行1tick）
       events.jsonl              パネルのログ（撃破・プライオリティ・評価値の変動・立ち回り・録画者）
       labels.json               人が付けるラベル（任意・手書き）
-      moves.jsonl               録画者の候補手の判定（予定）
+      moves.jsonl               録画者の手の判定（好手・悪手・疑問手）
 ```
 
 観測は録画全体で1ファイルにしている。評価コアは試合の切り替わりを時計から判定し、試合前の画面も
@@ -106,6 +106,12 @@ dataset/
   "moves": [{"video_s": 120.5, "verdict": "agree"}]
 }
 ```
+
+## moves.jsonl（録画者の手の判定）
+
+1行1件。`video_s`（場面の動画位置）、`at_rem`（場面の残り時間）、`verdict`（好手 / 悪手 / 疑問手）、`type`（`back_down` など。
+docs/EVALUATION.md 5.6）、`move`、`cand`（候補手。好手は null）、`dp`（勝率の変化）、`text`（パネルの1行）。
+評価の作り直しで作り直される。人の判断（同意・不同意）は `labels.json` の `moves` に書く。
 
 ## index.sqlite
 
