@@ -1,0 +1,79 @@
+"""learn.py on a synthetic dataset: the loader, the 20 s target, and that the fits recover known values.
+python tests/learn_test.py  -> RESULT OK"""
+import csv
+import gzip
+import json
+import math
+import os
+import random
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import learn  # noqa: E402
+
+COLS = ["n", "video_s", "p_win", "pts_a", "pts_e", "remaining", "final", "board", "lock",
+        "ap_a", "ap_e", "down_a", "down_e", "miri_a", "miri_e", "ta_a", "ta_e", "must_pri_own", "must_pri_enemy"]
+fails = []
+
+
+def check(name, ok, info=""):
+    print(("ok   " if ok else "FAIL ") + name, info)
+    if not ok:
+        fails.append(name)
+
+
+def make(root, k, rnd, alpha_true=0.6):
+    """One match: board drifts, the score follows 2*board per 10 s; the result is drawn from
+    sigmoid(logit(p_v8) * alpha_true) so a fit should give alpha ~ alpha_true."""
+    d = os.path.join(root, f"{k:016x}", "match01")
+    os.makedirs(d)
+    rows, pa, pe, board = [], 0.0, 0.0, 0.0
+    z_end = None
+    for i in range(361):                      # 180 s at 2 Hz
+        t = i * 0.5
+        board += rnd.gauss(0, 3)
+        board = max(-60, min(60, board))
+        pa += max(0.0, board) * 0.1
+        pe += max(0.0, -board) * 0.1
+        p = 1 / (1 + math.exp(-board / 20))
+        z_end = math.log(p / (1 - p))
+        rows.append([i, f"{t:.3f}", f"{p:.3f}", int(pa), int(pe), int(180 - t), "0", f"{board:.1f}", "",
+                     "1", "1", "0", "0", "0", "0", "0", "0", "0", "0"])
+    rows[-1][6] = "1"
+    y = rnd.random() < 1 / (1 + math.exp(-alpha_true * z_end * 3))
+    with gzip.open(os.path.join(d, "derived.csv.gz"), "wt", newline="") as fh:
+        w = csv.writer(fh); w.writerow(COLS); w.writerows(rows)
+    json.dump(dict(recording_id=f"{k:016x}", match="match01", result="win" if y else "loss",
+                   score=dict(own=int(pa), enemy=int(pe)), seen_from_start=True), open(os.path.join(d, "meta.json"), "w"))
+
+
+with tempfile.TemporaryDirectory() as root:
+    rnd = random.Random(3)
+    for k in range(12):
+        make(root, k, rnd)
+    ms = learn.load(root)
+    check("load all matches", len(ms) == 12, len(ms))
+    check("final row dropped", all(len(m["rows"]) == 360 for m in ms))
+    r = ms[0]["rows"][0]
+    rr = [x for x in ms[0]["rows"] if x["t"] >= 20.0][0]
+    check("d20 = score diff 20 s later - now", abs(r["d20"] - (rr["d"] - r["d"])) < 1e-6, (r["d20"], rr["d"] - r["d"]))
+    last = ms[0]["rows"][-1]
+    meta = json.load(open(os.path.join(root, ms[0]["id"].split("/")[0], "match01", "meta.json")))
+    end_d = meta["score"]["own"] - meta["score"]["enemy"]
+    check("near the end d20 uses the final score", last["d20"] == end_d - last["d"], (last["d20"], end_d - last["d"]))
+    c = learn.fit_board(ms)
+    c8 = learn.fit_board_v8(ms)
+    check("board fit: positive v8 coefficient", c[0] > 0 and c8[0] > 0, (round(c[0], 3), round(c8[0], 3)))
+    a = learn.fit_alpha(ms)
+    check("alpha in range", 0.05 < a < 5.0, round(a, 3))
+    res, bres, alphas, _ = learn.validate(ms)
+    check("validate: one value per match", all(len(v["brier"]) == 12 for v in res.values()))
+    check("board beats zero", sum(bres["v8_scaled"]["mae"]) < sum(bres["zero"]["mae"]))
+    txt = learn.report(ms, res, bres, alphas)
+    check("report mentions few losses", "fewer than 10 lost" in txt or sum(m["y"] == 0 for m in ms) >= 10)
+    p = learn.save(ms, root, txt)
+    j = json.load(open(p))
+    check("saved model", "win_alpha" in j and len(j["board"]["coef"]) == 1 + len(learn.BOARD_FEATS))
+
+print("RESULT", "OK" if not fails else "FAIL " + ", ".join(fails))

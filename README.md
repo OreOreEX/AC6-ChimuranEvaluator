@@ -114,7 +114,7 @@ Steam のゲーム録画（「録画とスクリーンショット」に入る�
 ### 録画データセット（`dataset.py`）
 
 録画ごとに、HUD の生の読み取り値と評価の結果を `dataset/` に保存します（評価関数の調整や学習用）。
-評価関数を変えても、動画を解析し直さずに結果だけ作り直せます。詳細は [docs/DATASET.md](docs/DATASET.md)。
+評価関数を変えても、動画を解析し直さずに結果だけ作り直せます。`learn.py` で、このデータから勝率と盤面の補正を学習・検証できます（試合単位の交差検証）。詳細は [docs/DATASET.md](docs/DATASET.md)。
 
 ```bash
 python dataset.py build data/*.mp4   # 録画を解析して保存（登録済みの録画は飛ばす）
@@ -143,6 +143,8 @@ python tools/build_win_zip.py         # -> ac6-eval-realtime.zip
 | `hud_overlay.py` | ゲーム画面の上に重ねる表示（最前面・クリック透過・取り込み除外のウィンドウ） |
 | `dataset.py` | 録画データセットの作成・評価の作り直し・目録（`dataset/`） |
 | `steamrec.py` | Steam 録画（MPEG-DASH の分割ファイル）を 1 本の MP4 にまとめる |
+| `lockon.py` | 録画者のロック対象（照準の敵番号と距離）を読む |
+| `learn.py` | データセットから勝率・盤面の補正を学習し、試合単位で検証する |
 | `win/` | Windows 用の起動スクリプトと `requirements.txt` |
 | `extract.py`, `evaluate.py`, `render_overlay.py` | 初期のオフライン解析（参考用） |
 

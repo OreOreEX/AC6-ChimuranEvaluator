@@ -136,3 +136,16 @@ AC6 以外の Steam 録画と60秒未満の録画は飛ばす（`--min-seconds` 
 ```sql
 select path, result from matches where match_len_s = 180 and seen_from_start = 1 and dup_of is null;
 ```
+
+## 学習（learn.py）
+```
+python learn.py            # 試合単位の交差検証（1試合ずつ抜いて学習し、抜いた試合で採点）
+python learn.py --save     # 全試合で学習し dataset/models/learned.json に保存
+```
+- 対象: 勝敗が付いた試合（`dup_of` 付きは除く）の、最終局面より前の tick。各試合の重みは長さによらず1。
+- 勝率: `p = sigmoid(α × logit(v8 の勝率))`。係数は α ひとつで、v8 の勝率の強気/弱気だけを直す。
+- 盤面: 20秒後までの点差の変化（自 − 敵、残り20秒未満なら試合終了まで）を
+  `c × v8 の盤面 + AP・撃破・ミリ・TA・プライオリティの差` で予測する（c 以外はリッジで 0 に寄せる）。
+- 比較相手: v8 そのもの、点差だけのモデル、変化 0。差は試合単位のブートストラップで95%区間を出す。
+- 負けが10試合未満のうちは、勝率の数値は参考にとどめる（出力にも注記が出る）。
+- 学習結果はまだ表示に使わない。
