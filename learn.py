@@ -4,7 +4,10 @@
 
 Models (both start from the hand-tuned v8 and only learn a correction, so a handful of matches
 cannot pull them far):
-  win   : p = sigmoid(alpha * logit(p_v8))            one coefficient, calibrates v8's win rate
+  win_calib : p = sigmoid(alpha * logit(p_v8))        one coefficient, calibrates v8's win rate
+  win       : p = sigmoid(a * logit(p_v8) + b * d / sqrt(rem + 15))
+              v8 plus the plain score lead scaled by the time left (v8 underrates the lead in
+              5:00 matches); regularised towards a = 1, b = 0
   board : d20 = c * board_v8 + w . x                  x = AP / down / miri / TA / priority differences;
           d20 = (own - enemy score) 20 s later - now  (until the end when fewer than 20 s are left).
           ridge on w only, so with little data the model stays at "scaled v8 board".
@@ -89,7 +92,8 @@ def load(root=ROOT):
                 x=[g("ap_a") - g("ap_e"), g("down_e") - g("down_a"), g("miri_e") - g("miri_a"),
                    g("ta_a") - g("ta_e"), g("must_pri_enemy") - g("must_pri_own")]))
         if rows:
-            out.append(dict(id=mid, y=y, rows=rows, from_start=meta.get("seen_from_start")))
+            out.append(dict(id=mid, y=y, rows=rows, from_start=meta.get("seen_from_start"),
+                            len=meta.get("match_len_s")))
     return out
 
 
@@ -134,6 +138,35 @@ def fit_alpha(matches, feat=lambda r: _logit(r["p"]), lo=0.05, hi=5.0):
 
 def score_feat(r):
     return r["d"] / math.sqrt(r["rem"] + 15.0)
+
+
+def win_x(r):
+    return [_logit(r["p"]), score_feat(r)]
+
+
+def fit_win(matches, l2=1.0, prior=(1.0, 0.0)):
+    """Logistic regression on win_x, every match weighted 1, Gaussian prior around `prior`
+    (strength l2 per match) so a few matches cannot move it far from v8."""
+    X, Y, W = [], [], []
+    for m, r, w in _weighted(matches):
+        X.append(win_x(r)); Y.append(m["y"]); W.append(w)
+    X, Y, W = np.array(X), np.array(Y), np.array(W)
+    pr = np.array(prior, float)
+    w = pr.copy()
+    lam = l2 / len(matches)
+    for _ in range(50):
+        p = 1 / (1 + np.exp(-np.clip(X @ w, -30, 30)))
+        g = X.T @ (W * (p - Y)) / W.sum() + lam * (w - pr)
+        H = (X * (W * p * (1 - p))[:, None]).T @ X / W.sum() + lam * np.eye(len(w))
+        step = np.linalg.solve(H, g)
+        w -= step
+        if np.abs(step).max() < 1e-9:
+            break
+    return w.tolist()
+
+
+def pred_win(coef, r):
+    return _sig(sum(c * x for c, x in zip(coef, win_x(r))))
 
 
 def fit_board(matches, ridge=RIDGE):
@@ -186,14 +219,16 @@ def _boot(diffs, n=2000, seed=0):
 
 def validate(matches):
     """Leave-one-match-out.  Returns {model: {metric: per-match list}}."""
-    res = {k: {"brier": [], "logloss": []} for k in ("v8", "win_calib", "score_only")}
+    res = {k: {"brier": [], "logloss": []} for k in ("v8", "win_calib", "win", "score_only")}
     bres = {k: {"mae": [], "rmse": []} for k in ("zero", "v8_scaled", "board")}
     alphas, coefs = [], []
     for i, m in enumerate(matches):
         tr = matches[:i] + matches[i + 1:]
         a = fit_alpha(tr); s = fit_alpha(tr, feat=score_feat, hi=20.0)
         alphas.append(a)
+        cw = fit_win(tr)
         for k, pf in (("v8", lambda r: r["p"]), ("win_calib", lambda r: _sig(a * _logit(r["p"]))),
+                      ("win", lambda r: pred_win(cw, r)),
                       ("score_only", lambda r: _sig(s * score_feat(r)))):
             b, l = _per_match_win(m, pf)
             res[k]["brier"].append(b); res[k]["logloss"].append(l)
@@ -214,10 +249,16 @@ def report(matches, res, bres, alphas):
              "win rate (leave-one-match-out, mean over matches; lower is better)"]
     for k, v in res.items():
         lines.append(f"  {k:<11} brier {np.mean(v['brier']):.4f}  logloss {np.mean(v['logloss']):.4f}")
-    d = [a - b for a, b in zip(res["win_calib"]["brier"], res["v8"]["brier"])]
-    lo, hi = _boot(d)
-    lines.append(f"  win_calib - v8 brier {np.mean(d):+.4f}  95% CI [{lo:+.4f}, {hi:+.4f}]"
-                 f"  alpha {np.mean(alphas):.2f} ({min(alphas):.2f}..{max(alphas):.2f})")
+    for k in ("win_calib", "win"):
+        d = [a - b for a, b in zip(res[k]["brier"], res["v8"]["brier"])]
+        lo, hi = _boot(d)
+        lines.append(f"  {k} - v8 brier {np.mean(d):+.4f}  95% CI [{lo:+.4f}, {hi:+.4f}]")
+    lines.append(f"  alpha {np.mean(alphas):.2f} ({min(alphas):.2f}..{max(alphas):.2f})")
+    lens = [m.get("len") for m in matches]
+    for L in sorted(set(lens) - {None}):
+        ix = [i for i, x in enumerate(lens) if x == L]
+        lines.append(f"  {L // 60:.0f}:00 matches ({len(ix)}): " + "  ".join(
+            f"{k} {np.mean([res[k]['brier'][i] for i in ix]):.4f}" for k in res))
     lines.append(f"score change in the next {HORIZON:.0f} s (own - enemy, points; lower is better)")
     for k, v in bres.items():
         lines.append(f"  {k:<11} mae {np.mean(v['mae']):6.1f}  rmse {np.mean(v['rmse']):6.1f}")
@@ -236,6 +277,7 @@ def save(matches, root, text):
                 validation=text.splitlines())
     path = os.path.join(root, "models", "learned.json")
     json.dump(dict(meta, win_alpha=fit_alpha(matches),
+                   win=dict(features=["logit_p_v8", "lead_over_sqrt_time_left"], coef=fit_win(matches)),
                    board=dict(features=["board_v8"] + BOARD_FEATS, coef=fit_board(matches), ridge=RIDGE)),
               open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     return path
