@@ -86,4 +86,20 @@ check("decision read", actions.decisions(dict(rows=[row])) == [(row, 4, [3, 4])]
 raw2 = dict(raw, states=["a", "r", "a", "a", "m", "r"])
 check("no decision while the recorder is down", actions.decisions(dict(rows=[dict(row, raw=raw2)])) == [])
 
+import numpy as np  # noqa: E402
+import search  # noqa: E402
+Pm = np.eye(7)
+Pm[4] = 0; Pm[4, 4] = 0.5; Pm[4, search.R] = 0.5         # miri: down with 1/2 per second
+Pm[search.R] = 0; Pm[search.R, search.R] = 1.0
+dd = search.down_dist(Pm, 4, steps=2)
+check("down_dist sums to 1", abs(dd.sum() - 1) < 1e-9, dd)
+check("down_dist: P(down within 2 s) = 3/4", abs(dd[1] - 0.75) < 1e-9 and abs(dd[0] - 0.25) < 1e-9, dd)
+Pm2 = np.eye(7); Pm2[search.R] = 0; Pm2[search.R, 0] = 1.0; Pm2[0] = 0; Pm2[0, search.R] = 1.0
+dd2 = search.down_dist(Pm2, 0, steps=4)
+check("down_dist counts repeated downs", abs(dd2[2] - 1.0) < 1e-9, dd2)
+mod = dict(P={k: Pm for k in [(s, a) for s in ("own", "enemy", "enemy_locked") for a in (-1, 0, 1)]}, kill=100.0)
+raw3 = dict(raw, states=["a", "a", "a", "a", "m", "a"], self_slot=0)
+dist, mean = search.lookahead(mod, raw3)
+check("lookahead: only the enemy in miri can go down", abs(mean - 100.0 * (1 - 0.5 ** 20)) < 1e-6, mean)
+
 print("RESULT", "OK" if not fails else "FAIL " + ", ".join(fails))
