@@ -102,4 +102,14 @@ raw3 = dict(raw, states=["a", "a", "a", "a", "m", "a"], self_slot=0)
 dist, mean = search.lookahead(mod, raw3)
 check("lookahead: only the enemy in miri can go down", abs(mean - 100.0 * (1 - 0.5 ** 20)) < 1e-6, mean)
 
+import outcome  # noqa: E402
+rw = lambda st: dict(raw, states=st, self_slot=1, lock_slot=4)
+rows = [dict(raw=rw(["a", "a", "a", "a", "m", "a"]), t=0.0, rem=100.0, d20=0.0, z=[0, 0, 0], x=[0] * 5),
+        dict(raw=rw(["a", "a", "a", "a", "r", "a"]), t=4.0, rem=96.0, d20=0.0, z=[0, 0, 0], x=[0] * 5),
+        dict(raw=rw(["a", "a", "a", "a", "r", "a"]), t=12.0, rem=88.0, d20=0.0, z=[0, 0, 0], x=[0] * 5)]
+dn, sf = outcome.samples(dict(rows=rows), 10.0)
+check("outcome: locked miri enemy goes down within H", (rows[0]["raw"], 4, True, True) in dn, dn)
+check("outcome: other candidates stay up", (rows[0]["raw"], 3, False, False) in dn and len(dn) == 3, len(dn))
+check("outcome: recorder safe", sf == [(rows[0]["raw"], 4, True)], sf)
+
 print("RESULT", "OK" if not fails else "FAIL " + ", ".join(fails))

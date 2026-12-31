@@ -147,6 +147,7 @@ python tools/build_win_zip.py         # -> ac6-eval-realtime.zip
 | `learn.py` | データセットから勝率・盤面の補正を学習し、試合単位で検証する |
 | `actions.py` | 録画者がどの敵を狙ったかを手として評価する（検証付き） |
 | `search.py` | 6機の状態遷移から20秒先を先読みし、狙いを評価する（検証付き） |
+| `outcome.py` | 狙いを「H秒以内に落とせたか・録画者が生き残ったか」で評価する（検証付き） |
 | `win/` | Windows 用の起動スクリプトと `requirements.txt` |
 | `extract.py`, `evaluate.py`, `render_overlay.py` | 初期のオフライン解析（参考用） |
 
