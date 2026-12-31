@@ -87,7 +87,8 @@ def dp_of_points(win_coef, r, pts):
     z = list(r["z"])
     p0 = learn.pred_win(win_coef, r)
     z[0] += pts / sig
-    return learn._sig(sum(c * 1.6 * v for c, v in zip(win_coef, z))) - p0
+    r2 = dict(r, z=z)
+    return learn.pred_win(win_coef, r2) - p0
 
 
 def validate(matches):
@@ -158,6 +159,7 @@ def main():
           f"board+target {np.mean(full):.1f}  diff {np.mean(d):+.2f}  95% CI [{lo:+.2f}, {hi:+.2f}]")
     cb = learn.fit_board(ms)
     beta = fit_beta(ms, cb)
+    learn.set_corr(ms, cb)
     wc = learn.fit_win(ms)
     print("target weights (points / 20 s): " + "  ".join(f"{n} {b:+.1f}" for n, b in zip(PHI, beta)))
     useful = hi < 0

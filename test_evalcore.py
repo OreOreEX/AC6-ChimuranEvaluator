@@ -262,7 +262,7 @@ def test_eval_is_board_plus_play():
     ap = [1.0, 1.0, 1.0, 1.0, 0.5, 1.0]
     for k in range(4):
         r = ev.update(k * 0.5, ap, [False] * 6, "0", "0", "02:30" if k == 0 else None, False)
-    assert abs(r["eval"] - (r["board"] + r["play_adj"])) < 1e-9
+    assert abs(r["eval"] - (r["board"] + r["play_adj"] + r["learn_adj"])) < 1e-9
     assert r["play_adj"] == 0.0                         # team play is not in the 評価値 (W_PLAY = 0)
     assert abs(r["board"] - 30.0) < 1e-6, r["board"]     # enemy 2 at half AP: 60 * 0.5
 

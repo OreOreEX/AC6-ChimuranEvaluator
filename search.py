@@ -146,7 +146,7 @@ def win_after(win_coef, r, dist):
     sig = 30.0 * math.sqrt(rem) + 25.0
     sig0 = 30.0 * math.sqrt(max(r["rem"], 0.0)) + 25.0
     z = list(r["z"])
-    sit = z[1] * sig0 * (0.5 if rem > 0 else 0.0)       # the situation partly turns into points
+    sit = (z[1] + r.get("sc", 0.0)) * sig0 * (0.5 if rem > 0 else 0.0)   # partly turns into points
     out = 0.0
     for v, p in dist.items():
         lead = r["d"] + v
@@ -235,6 +235,7 @@ def main():
               f"full->hit {1 - model['P'][k][0, 0]:.2f}")
     if not trusted:
         print("note: the look-ahead does not beat the board model on unseen matches - no move advice from it yet")
+    learn.set_corr(ms, learn.fit_board(ms))
     mv = moves(ms, model, learn.fit_win(ms))
     if mv:
         c = np.array([x[0] for x in mv])

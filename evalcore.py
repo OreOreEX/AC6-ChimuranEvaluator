@@ -25,6 +25,12 @@ OUT_T = DEATH_DELAY + REBOOT_T + RETURN_T   # s a destroyed unit does not contri
 W_PLAY = 0.0         # team-play score is NOT in the 評価値: ミリ残し double-counted the ミリ state
                      # and the 4 recordings showed no predictive value (Brier flat or worse for k>0)
 PLAY_TAU = 20.0      # s, decay of team-play influence on situation
+# ---- learned from the dataset (learn.py, 39 matches, leave-one-match-out checked; model 9)
+# 評価値 correction on top of the material board, point-equivalents per unit of
+# [AP bars own-enemy, downs enemy-own, ミリ enemy-own, TA own-enemy, must-priority enemy-own]
+LEARN_CORR = (13.77, -27.65, 40.24, -43.04, 1.77)
+# win rate = sigmoid(1.6 * (W_LEAD * lead + W_SIT * conv * 評価値) / sigma)  (v8: probit, weights 1, + drift)
+W_LEAD, W_SIT = 1.416, 1.182
 SIGMA_RATE = 30.0    # point-diff volatility per sqrt(second)
 SIGMA_FLOOR = 25.0
 MATCH_LEN = 180.0    # default match length (3:00); 5:00 matches are detected from the clock
@@ -1494,15 +1500,21 @@ class Evaluator:
         board = sum(unit_v[:3]) - sum(unit_v[3:])
         if dim and self.self_slot is None:          # recorder down, slot unknown: mid-reboot guess
             board -= K_DOWN * 0.5
-        # 評価値 (shogi-style): board + team-play correction, point-equivalents (1 kill = 109)
+        # 評価値 (shogi-style): board + team-play correction + learned correction, point-equivalents
         play_adj = W_PLAY * (self.play_recent[0] - self.play_recent[1])
-        sit = board + play_adj
+        lx = [ap_sum[0] - ap_sum[1], cnt[REBOOT][1] - cnt[REBOOT][0], cnt[MIRI][1] - cnt[MIRI][0],
+              cnt[TA][0] - cnt[TA][1], int(flags["must_pri"][1]) - int(flags["must_pri"][0])]
+        learn_adj = sum(c * x for c, x in zip(LEARN_CORR, lx))
+        sit = board + play_adj + learn_adj
+        # the same correction per unit (it is linear in each unit's state), so the log names causes
+        unit_e = [unit_v[i] + LEARN_CORR[0] * self.slots[i].ap_f - LEARN_CORR[1] * (states[i] == REBOOT)
+                  - LEARN_CORR[2] * (states[i] == MIRI) + LEARN_CORR[3] * (states[i] == TA) for i in range(6)]
         sit_idx = 100 * math.tanh(sit / SIT_SCALE)
         a = 1 - math.exp(-dt / SIT_SLOW_TAU) if dt > 0 else 0.0
         self.sit_slow += a * (sit_idx - self.sit_slow)
         label = "有利" if sit_idx >= SIT_LABEL else ("不利" if sit_idx <= -SIT_LABEL else "互角")
         if active and self.final is None:
-            self._log_eval(t, sit, board, play_adj, unit_v, states)
+            self._log_eval(t, sit, board + learn_adj, play_adj, unit_e, states)
         if self.started and self.final is None:
             pv, ps, ppa = self.rec_prev if self.rec_prev else (None, states, self.pa.value)
             gain = (self.pa.value - ppa) if (self.pa.value is not None and ppa is not None) else 0
@@ -1517,7 +1529,7 @@ class Evaluator:
                    miri_a=cnt[MIRI][0], miri_e=cnt[MIRI][1], ta_a=cnt[TA][0], ta_e=cnt[TA][1],
                    states=states, priority=holder, self_slot=self.self_slot,
                    sit_slow=self.sit_slow, drift=0.0, rem=rem, sit=sit, sit_idx=sit_idx, label=label,
-                   eval=sit, board=board, play_adj=play_adj,
+                   eval=sit, board=board, play_adj=play_adj, learn_adj=learn_adj,
                    board_idx=100 * math.tanh(board / SIT_SCALE),
                    reboots=[sl.reboots for sl in self.slots],
                    tgt_now=[(sorted(sl.tgt)[len(sl.tgt) // 2] if sl.tgt else 0) for sl in self.slots],
@@ -1587,7 +1599,9 @@ class Evaluator:
             conv = min(1.0, r / T_CONVERT)
             drift = DRIFT_RATE * (self.sit_slow / 100) * min(r, DRIFT_HORIZON)
             out["drift"] = drift
-            out["p"] = phi((d + conv * sit + drift) / (SIGMA_RATE * math.sqrt(r) + SIGMA_FLOOR))
+            # the drift (v8) stays in the log but not in the win rate: the data gave it no weight
+            zz = 1.6 * (W_LEAD * d + W_SIT * conv * sit) / (SIGMA_RATE * math.sqrt(r) + SIGMA_FLOOR)
+            out["p"] = 1.0 / (1.0 + math.exp(-max(-40.0, min(40.0, zz))))
             out["behind_but_ahead"] = d < 0 and sit_idx >= SIT_LABEL
             out["ahead_but_behind"] = d > 0 and sit_idx <= -SIT_LABEL
         if self._move_in is not None:

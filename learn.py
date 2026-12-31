@@ -5,10 +5,13 @@
 Models (both start from the hand-tuned v8 and only learn a correction, so a handful of matches
 cannot pull them far):
   win_calib : p = sigmoid(alpha * logit(p_v8))        one coefficient, calibrates v8's win rate
-  win       : v8's own terms re-weighted: p = sigmoid(1.6 * (a*lead + b*situation + c*drift) / sigma)
-              (lead = score difference, situation = conv * (board + play), drift = v8's projected
-              flow, sigma = v8's 30*sqrt(rem)+25); a = b = c = 1 is v8 itself, the fit is pulled there
-  win_nosit : the same without the situation term (does the board evaluation add anything?)
+  win       : p = sigmoid(1.6 * (a*lead + b*situation) / sigma), situation = conv * (v8 board +
+              the board model's correction / its board coefficient) = the 評価値 of model 9;
+              sigma = v8's 30*sqrt(rem)+25; v8's drift gets no weight (the data gave it none).
+              This is what evalcore uses since model 9 (constants printed by --save).
+  win_nosit : lead only (does the board evaluation add anything?)
+  deployed  : the win rate stored in the dataset (= model 9, fitted on all matches: in-sample)
+  v8        : v8's win rate, recomputed from its three terms
   board : d20 = c * board_v8 + w . x                  x = AP / down / miri / TA / priority differences;
           d20 = (own - enemy score) 20 s later - now  (until the end when fewer than 20 s are left).
           ridge on w only, so with little data the model stays at "scaled v8 board".
@@ -104,7 +107,8 @@ def load(root=ROOT):
             conv = min(1.0, max(rem, 0.0) / 15.0)              # evalcore T_CONVERT
             z = [(pa - pe) / sig, conv * (g("board") + g("play_adj")) / sig, g("drift") / sig]
             rows.append(dict(
-                t=t, rem=rem, p=min(1 - EPS, max(EPS, p)), d=pa - pe, d20=later - (pa - pe),
+                t=t, rem=rem, p=min(1 - EPS, max(EPS, p)), d=pa - pe,
+                p8=min(1 - EPS, max(EPS, 0.5 * (1 + math.erf(sum(z) / math.sqrt(2))))), d20=later - (pa - pe),
                 board=g("board"), lock=1.0 if r.get("lock") else 0.0, z=z, raw=_slots(r),
                 x=[g("ap_a") - g("ap_e"), g("down_e") - g("down_a"), g("miri_e") - g("miri_a"),
                    g("ta_a") - g("ta_e"), g("must_pri_enemy") - g("must_pri_own")]))
@@ -131,7 +135,7 @@ def _weighted(matches):
             yield m, r, w
 
 
-def fit_alpha(matches, feat=lambda r: _logit(r["p"]), lo=0.05, hi=5.0):
+def fit_alpha(matches, feat=lambda r: _logit(r["p8"]), lo=0.05, hi=5.0):
     """1-D log-loss minimiser (golden section) for p = sigmoid(a * feat)."""
     data = [(feat(r), m["y"], w) for m, r, w in _weighted(matches)]
 
@@ -157,11 +161,26 @@ def score_feat(r):
     return r["d"] / math.sqrt(r["rem"] + 15.0)
 
 
+def set_corr(matches, board_coef):
+    """Learned 評価値 correction per row (in units of v8's z): r["sc"]."""
+    for m in matches:
+        for r in m["rows"]:
+            sig = 30.0 * math.sqrt(max(r["rem"], 0.0)) + 25.0
+            conv = min(1.0, max(r["rem"], 0.0) / 15.0)
+            corr = sum(c * x for c, x in zip(board_coef[1:], r["x"])) / board_coef[0]
+            r["sc"] = conv * corr / sig
+
+
+def corr_constants(board_coef):
+    return [c / board_coef[0] for c in board_coef[1:]]
+
+
 def win_x(r):
-    return [1.6 * v for v in r["z"]]
+    z = r["z"]
+    return [1.6 * z[0], 1.6 * (z[1] + r.get("sc", 0.0)), 1.6 * z[2]]
 
 
-def fit_win(matches, l2=0.3, prior=(1.0, 1.0, 1.0), cols=None):
+def fit_win(matches, l2=0.3, prior=(1.0, 1.0, 1.0), cols=(0, 1)):
     """Logistic regression on win_x, every match weighted 1, Gaussian prior around `prior`
     (strength l2 per match) so a few matches cannot move it far from v8."""
     X, Y, W = [], [], []
@@ -183,7 +202,7 @@ def fit_win(matches, l2=0.3, prior=(1.0, 1.0, 1.0), cols=None):
     return w.tolist()
 
 
-def pred_win(coef, r, cols=None):
+def pred_win(coef, r, cols=(0, 1)):
     x = win_x(r)
     return _sig(sum(c * v for c, v in zip(coef, x if cols is None else [x[i] for i in cols])))
 
@@ -238,18 +257,20 @@ def _boot(diffs, n=2000, seed=0):
 
 def validate(matches):
     """Leave-one-match-out.  Returns {model: {metric: per-match list}}."""
-    res = {k: {"brier": [], "logloss": []} for k in ("v8", "win_calib", "win", "win_nosit", "score_only")}
+    res = {k: {"brier": [], "logloss": []} for k in ("v8", "win_calib", "win", "win_nosit", "score_only",
+                                                      "deployed")}
     bres = {k: {"mae": [], "rmse": []} for k in ("zero", "v8_scaled", "board")}
     alphas, coefs = [], []
     for i, m in enumerate(matches):
         tr = matches[:i] + matches[i + 1:]
         a = fit_alpha(tr); s = fit_alpha(tr, feat=score_feat, hi=20.0)
         alphas.append(a)
+        set_corr(matches, fit_board(tr))               # the held-out match gets the fold's correction
         cw = fit_win(tr)
-        cn = fit_win(tr, cols=(0, 2))
-        for k, pf in (("v8", lambda r: r["p"]), ("win_calib", lambda r: _sig(a * _logit(r["p"]))),
-                      ("win", lambda r: pred_win(cw, r)), ("win_nosit", lambda r: pred_win(cn, r, (0, 2))),
-                      ("score_only", lambda r: _sig(s * score_feat(r)))):
+        cn = fit_win(tr, cols=(0,))
+        for k, pf in (("v8", lambda r: r["p8"]), ("win_calib", lambda r: _sig(a * _logit(r["p8"]))),
+                      ("win", lambda r: pred_win(cw, r)), ("win_nosit", lambda r: pred_win(cn, r, (0,))),
+                      ("score_only", lambda r: _sig(s * score_feat(r))), ("deployed", lambda r: r["p"])):
             b, l = _per_match_win(m, pf)
             res[k]["brier"].append(b); res[k]["logloss"].append(l)
         cv8, cb = fit_board_v8(tr), fit_board(tr)
@@ -276,9 +297,12 @@ def report(matches, res, bres, alphas):
     d = [a - b for a, b in zip(res["win"]["brier"], res["win_nosit"]["brier"])]
     lo, hi = _boot(d)
     lines.append(f"  win - win_nosit brier {np.mean(d):+.4f}  95% CI [{lo:+.4f}, {hi:+.4f}]  (situation term)")
+    cb = fit_board(matches)
+    set_corr(matches, cb)
     cw = fit_win(matches)
-    lines.append(f"  alpha {np.mean(alphas):.2f} ({min(alphas):.2f}..{max(alphas):.2f});  win weights "
-                 f"lead {cw[0]:.2f} situation {cw[1]:.2f} drift {cw[2]:.2f} (v8 = 1)")
+    lines.append(f"  alpha {np.mean(alphas):.2f} ({min(alphas):.2f}..{max(alphas):.2f})")
+    lines.append("  evalcore constants (all matches): LEARN_CORR = ("
+                 + ", ".join(f"{c:.2f}" for c in corr_constants(cb)) + f");  W_LEAD, W_SIT = {cw[0]:.3f}, {cw[1]:.3f}")
     lens = [m.get("len") for m in matches]
     for L in sorted(set(lens) - {None}):
         ix = [i for i, x in enumerate(lens) if x == L]
@@ -302,7 +326,8 @@ def save(matches, root, text):
                 validation=text.splitlines())
     path = os.path.join(root, "models", "learned.json")
     json.dump(dict(meta, win_alpha=fit_alpha(matches),
-                   win=dict(features=["lead", "situation", "drift"], scale="1.6/sigma_v8", coef=fit_win(matches)),
+                   win=dict(features=["lead", "situation(corrected)"], scale="1.6/sigma_v8", coef=fit_win(matches)),
+                   learn_corr=corr_constants(fit_board(matches)),
                    board=dict(features=["board_v8"] + BOARD_FEATS, coef=fit_board(matches), ridge=RIDGE)),
               open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     return path
