@@ -39,7 +39,7 @@ def analyze(ev, t, img, n, timer_every=4, prof=None):
     return res
 
 
-def observe(ev, img, n, timer_every=4, prof=None, timer_all=False):
+def observe(ev, img, n, timer_every=4, prof=None, timer_all=False, read_lock=False):
     """HUD readings of one frame -> plain dict (JSON-serialisable): the input of evaluate().
 
     Uses the evaluator only for what decides WHAT is read: the timer OCR cadence and the kill-feed
@@ -101,7 +101,8 @@ def observe(ev, img, n, timer_every=4, prof=None, timer_all=False):
     cv = getattr(ev, "colour_votes", None)
     if cv and any(cv):
         own = "green" if cv[1] > cv[0] else "purple"
-    lk = None if dim else lockon.read(img, {"green": "purple", "purple": "green"}.get(own))
+    # read_lock: datasets only - the reticle OCR costs 60-300 ms and the live evaluation does not use it
+    lk = None if (dim or not read_lock) else lockon.read(img, {"green": "purple", "purple": "green"}.get(own))
     T("lock")
     return dict(n=n, dim=bool(dim), restored=bool(restored), self_hint=self_hint,
                 ap=[float(x) for x in ap], rb=[bool(x) for x in rb], ta=[float(x) for x in ta],

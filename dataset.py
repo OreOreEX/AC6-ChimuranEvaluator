@@ -313,7 +313,7 @@ def build(path, root=ROOT, force=False):
     tmp = os.path.join(rec_dir, "obs.jsonl.gz.tmp")
     with gzip.open(tmp, "wt", encoding="utf-8") as f:
         for n, vs, img in frames(path):
-            o = pipeline.observe(ev, img, n, timer_all=True)
+            o = pipeline.observe(ev, img, n, timer_all=True, read_lock=True)
             o["video_s"] = round(vs, 3)
             r = pipeline.evaluate(ev, n / HZ, o)      # keeps the feed tracker / match resets in step
             live_rows.append(pipeline.log_row(r))
