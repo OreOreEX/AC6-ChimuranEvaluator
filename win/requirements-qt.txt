@@ -1,0 +1,2 @@
+# PySide6 (Qt) version of the player: run_qt.bat
+PySide6-Essentials

@@ -1753,7 +1753,8 @@ class WindowApp(AppBase):
         self.root.mainloop()
 
 
-def main():
+def build_parser():
+    """Command line shared by the Tkinter app (this file) and the Qt app (realtime_qt.py)."""
     ap = argparse.ArgumentParser()
     ap.add_argument("source", nargs="?", help="video file (omit = open from the menu), or capture index with --live")
     ap.add_argument("--live", action="store_true", help="treat source as a capture device")
@@ -1775,7 +1776,11 @@ def main():
                     help="show 録画者の手（実験版）: lock target / distance / retreat / best move (slower)")
     ap.add_argument("--no-player-stats", action="store_true",
                     help="hide per-player REBOOT count / being-targeted rate (study data)")
-    a = ap.parse_args()
+    return ap
+
+
+def apply_view_args(a):
+    """Global view switches from the command line (both apps)."""
     if a.no_player_stats:
         evalcore.PLAYER_STATS = False
     Panel.detail = a.detail
@@ -1786,6 +1791,11 @@ def main():
             print("[view] advice: no model (models/advisor.json) - run: python advisor.py fit", flush=True)
     if a.live and a.source is None:
         sys.exit("--live needs a capture device index")
+
+
+def main():
+    a = build_parser().parse_args()
+    apply_view_args(a)
     if a.headless:
         run_headless(a)
     else:

@@ -10,10 +10,11 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCES = ["realtime.py", "hud.py", "evalcore.py", "pipeline.py", "killfeed.py", "capture.py",
            "overlay_server.py", "version.py", "wincap.py", "hud_overlay.py", "dataset.py", "steamrec.py", "lockon.py",
-           "advisor.py", "learn.py"]
+           "advisor.py", "learn.py", "realtime_qt.py"]
 # fitted advisor model (coefficients only, no recordings): enables 表示 → 録画者の手（実験版）
 MODELS = [("dataset/models/advisor.json", "models/advisor.json")]
-WIN_FILES = ["run.bat", "run_overlay.bat", "run_dataset.bat", "run.ps1", "requirements.txt", "README.txt"]
+WIN_FILES = ["run.bat", "run_qt.bat", "run_overlay.bat", "run_dataset.bat", "run.ps1", "requirements.txt",
+             "requirements-qt.txt", "README.txt"]
 
 
 def main():

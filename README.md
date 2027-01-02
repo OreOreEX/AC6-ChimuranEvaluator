@@ -48,6 +48,7 @@ uv pip install -r win/requirements.txt
 python realtime.py                    # 起動後にメニュー「ファイル → 動画を開く…」(Ctrl+O)
 python realtime.py match.mp4          # 指定した録画を開いて再生
 python realtime.py match.mp4 --detail # 詳細表示をオンにして起動
+python realtime_qt.py match.mp4       # Qt（PySide6）版。オプションは realtime.py と同じ（要 pip install PySide6-Essentials）
 python realtime.py match.mp4 --advice # 録画者の手（実験版）をオンにして起動（要 advisor.py fit）
 python realtime.py 0 --live           # キャプチャデバイス（OBS 仮想カメラ等）を入力
 ```
@@ -62,6 +63,11 @@ python realtime.py 0 --live           # キャプチャデバイス（OBS 仮想
 | 録画者の手（実験版）の切替 | A、「表示 → 録画者の手」。`--advice` で最初からオン |
 | 別の動画を開く | Ctrl+O |
 | 終了 | Q / Esc |
+
+### Qt 版（realtime_qt.py、試作）
+- 解析・再生・音声・コマンドラインは Tkinter 版（realtime.py）と共通で、画面だけ PySide6 にしたもの。Tkinter 版はそのまま残している。
+- ダークテーマ、高 DPI で文字がにじまない、動画とパネル・パネルの左右の列の境界をドラッグして幅を変えられる、ログはスクロールと文字の選択ができる。
+- Windows: `run_qt.bat [録画]`（初回に PySide6 を入れるため約100MB）。テスト: `python tests/qt_ui_test.py <録画> <出力先>`
 
 - シーク後は解析済みの区間を再利用します。20秒を超えて先へ飛ぶと、その地点から解析し直します（パネルに「途中解析」と表示）。
 - 主なオプション: `--self-slot N`（録画者のスロット、既定は自動判定）、`--no-audio`、`--no-player-stats`。

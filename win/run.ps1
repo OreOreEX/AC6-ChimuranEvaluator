@@ -19,6 +19,11 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
 if ($Rest -and $Rest[0] -eq "overlay") {
     $args2 = @($Rest | Select-Object -Skip 1)
     & .venv\Scripts\python.exe overlay_server.py @args2
+} elseif ($Rest -and $Rest[0] -eq "qt") {
+    # PySide6 (Qt) version of the player; installed only when used (about 100 MB)
+    & $uv pip install -q --python .venv\Scripts\python.exe -r requirements-qt.txt
+    $args2 = @($Rest | Select-Object -Skip 1)
+    & .venv\Scripts\python.exe realtime_qt.py @args2
 } elseif ($Rest -and $Rest[0] -eq "dataset") {
     $args2 = @($Rest | Select-Object -Skip 1)
     & .venv\Scripts\python.exe dataset.py @args2
