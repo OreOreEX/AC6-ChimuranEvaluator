@@ -131,6 +131,7 @@ class Analyzer(threading.Thread):
         self.proc_ms = []
         self.dropped = self.decoded = self.restarts = 0
         self.play_tick = 0
+        self.advise = 0          # >0: 録画者の手（実験版）, lock-on read every `advise` ticks
         self.stop = False
 
     # ---- called from the player thread
@@ -224,7 +225,7 @@ class Analyzer(threading.Thread):
                 if self.ev is None:
                     self._fresh(k)
                 t0 = time.perf_counter()
-                res = analyze(self.ev, k / self.hz, img, k)
+                res = analyze(self.ev, k / self.hz, img, k, advise=self.advise)
                 self.ev_tick = k
                 self._store(k, res, t0, t_sub)
                 continue
@@ -242,7 +243,7 @@ class Analyzer(threading.Thread):
                     self.ev_tick = k
                     continue
             t0 = time.perf_counter()
-            res = analyze(self.ev, k / self.hz, img, k)
+            res = analyze(self.ev, k / self.hz, img, k, advise=self.advise)
             self.ev_tick = k
             self._store(k, res, t0, t_sub)
 
@@ -282,6 +283,47 @@ class Panel:
     スコア, player study stats, analysis performance) need the 詳細表示 option."""
 
     detail = False                     # class-wide: toggled from the menu for every session
+    advice = False                     # 録画者の手（実験版）の4行
+
+    @staticmethod
+    def _advice(d, y, a):
+        """ロック先 / 距離 / 退く / 最善手 (advisor.py).  Returns the new y."""
+        g, w = (170, 170, 170), (230, 230, 230)
+        d.text((12, y), "録画者の手（実験版・精度未検証）", font=F[13], fill=(255, 150, 200))
+        y += 18
+        lk = a.get("lock")
+        if lk and lk.get("target") is not None and lk.get("p_correct_s") is not None:
+            pc = lk["p_correct_s"]
+            txt = f"ロック先  敵{lk['target']}  正しさ {pc * 100:.0f}%" + (
+                "" if lk["best"] == lk["target"] else f"（最善: 敵{lk['best']}）")
+            d.text((12, y), txt, font=F[15], fill=(120, 220, 120) if pc >= 0.5 else (255, 190, 110))
+        else:
+            d.text((12, y), "ロック先  読み取りなし", font=F[15], fill=g)
+        y += 20
+        ds = a["dist"]
+        if ds.get("now") is not None:
+            txt = f"距離  {ds['now']:.0f}m 生存 {ds['surv_now_s'] * 100:.0f}%  → 推奨 {ds['best']}m {ds['surv_best'] * 100:.0f}%"
+        else:
+            txt = f"距離  不明  生存 {ds['surv_now_s'] * 100:.0f}%"
+        d.text((12, y), txt, font=F[15], fill=w)
+        y += 20
+        rt = a["retreat"]
+        ps = rt.get("p_should_s") or 0.0
+        d.text((12, y), f"退く  {ps * 100:.0f}%（{rt['how']}）", font=F[15],
+               fill=(255, 90, 90) if ps >= 0.5 else w)
+        y += 20
+        mv = next((m for m in a["moves"] if m["move"] == a.get("best")), a["moves"][0])
+        sec = next((m for m in a["moves"] if m["move"] != mv["move"]), None)
+        txt = f"最善手  {mv['move']}（勝率 {mv['dp'] * 100:+.1f}%）"
+        d.text((12, y), txt, font=F[15], fill=(255, 210, 0))
+        y += 20
+        if sec:
+            d.text((24, y), f"次点: {sec['move']}（{sec['dp'] * 100:+.1f}%）", font=F[13], fill=g)
+            y += 18
+        if a.get("own_low"):
+            d.text((24, y), "自機ミリ/TA: 乗り換えは候補外", font=F[13], fill=(200, 170, 90))
+            y += 18
+        return y + 4
 
     def __init__(self):
         self.cache, self.last, self.h = None, 0.0, PH
@@ -473,6 +515,14 @@ class Panel:
             elif fl["must_pri"][team]:
                 d.text((12, y), f"{who}: プライオリティ撃破が必須", font=F[15], fill=(255, 210, 0))
                 y += 20
+        # --- 録画者の手（実験版）: advisor.py, four lines
+        adv = r.get("advice")
+        if Panel.advice and adv:
+            y = self._advice(d, y, adv)
+        elif Panel.advice and r.get("self_slot") is not None and \
+                r["states"][r["self_slot"]] == REBOOT:
+            d.text((12, y), "録画者の手（実験）: 録画者REBOOT中", font=F[13], fill=(130, 130, 130))
+            y += 20
         # --- recent events
         if r.get("dim"):
             d.text((12, y + 2), "録画者REBOOT中: 暗転を補正して読取" if r.get("restored")
@@ -922,6 +972,7 @@ class Session:
         self.hz = a.hz
         self_slot = (a.self_slot - 1) if a.self_slot else None
         self.an = Analyzer(a.hz, self_slot=self_slot, path=None if a.live else src, live=a.live)
+        self.an.advise = ADVISE_EVERY if Panel.advice else 0
         self.opened_at = datetime.datetime.now()
         self.textlog_path = evalcore.textlog_path(getattr(a, "textlog", "auto"),
                                                   f"live{src}" if a.live else src)
@@ -1042,6 +1093,23 @@ def placeholder(lay, msg="メニューの「ファイル → 動画を開く…�
     return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
 
 
+ADVISE_EVERY = 2      # ticks: the lock-on read (the slow part) every second tick = 1 Hz
+
+
+def set_advice(app, on):
+    """Show / hide 録画者の手（実験版）. Needs models/advisor.json (python advisor.py fit)."""
+    from pipeline import advice_model
+    if on and advice_model() is None:
+        print("[view] advice: no model (models/advisor.json) - run: python advisor.py fit", flush=True)
+        on = False
+    Panel.advice = bool(on)
+    sess = app.sess
+    if sess is not None:
+        sess.an.advise = ADVISE_EVERY if Panel.advice else 0
+        sess.panel.last = 0.0
+    print(f"[view] advice={'on' if Panel.advice else 'off'}", flush=True)
+
+
 def parse_actions(spec):
     """--actions "20:seek=150,30:back,40:fwd,50:pause,55:play,60:open=path,70:vol=0.5,75:mute" (wall s)."""
     out = []
@@ -1055,6 +1123,9 @@ def do_action(app, act):
     sess = app.sess
     if act.startswith("open="):
         app.open(act[5:])
+        return
+    if act.startswith("advice="):                 # advice=on / advice=off (tests)
+        set_advice(app, act[7:] == "on")
         return
     if act.startswith("detail="):                 # detail=on / detail=off (tests)
         Panel.detail = act[7:] == "on"
@@ -1239,7 +1310,8 @@ class WindowApp(AppBase):
                          (("<Right>", "l"), lambda: self.jump(10)), (("<Up>",), lambda: self.vol_step(0.1)),
                          (("<Down>",), lambda: self.vol_step(-0.1)), (("m",), self.mute),
                          (("<Control-o>", "<Control-O>"), self.ask_open), (("q", "<Escape>"), self.quit),
-                         (("d", "D"), lambda: self.set_detail(not Panel.detail))):
+                         (("d", "D"), lambda: self.set_detail(not Panel.detail)),
+                         (("a", "A"), lambda: self.set_advice(not Panel.advice))):
             for key in keys:
                 root.bind(key, lambda e, f=fn: f())
         root.protocol("WM_DELETE_WINDOW", self.quit)
@@ -1270,10 +1342,18 @@ class WindowApp(AppBase):
         mb.add_cascade(label="音声", menu=ma)
         mv = tk.Menu(mb, tearoff=0)
         self.detail_var = tk.BooleanVar(value=Panel.detail)
+        self.advice_var = tk.BooleanVar(value=Panel.advice)
+        mv.add_checkbutton(label="録画者の手（実験版: ロック先・距離・退く・最善手）", accelerator="A",
+                           variable=self.advice_var, command=lambda: self.set_advice(self.advice_var.get()))
         mv.add_checkbutton(label="詳細表示（評価値の増減・立ち回りスコア・解析情報）", accelerator="D",
                            variable=self.detail_var, command=lambda: self.set_detail(self.detail_var.get()))
         mb.add_cascade(label="表示", menu=mv)
         self.root.config(menu=mb)
+
+    def set_advice(self, on):
+        set_advice(self, on)
+        self.advice_var.set(Panel.advice)
+        self.dirty = True
 
     def set_detail(self, on):
         Panel.detail = bool(on)
@@ -1433,12 +1513,19 @@ def main():
                     help="panel log as text: auto = logs/<source>_<date-time>.txt, none = off, or a path")
     ap.add_argument("--max-seconds", type=float, default=0, help="stop after this many wall seconds")
     ap.add_argument("--size", default="", help="canvas WxH for --headless snapshots (layout test)")
+    ap.add_argument("--advice", action="store_true",
+                    help="show 録画者の手（実験版）: lock target / distance / retreat / best move (slower)")
     ap.add_argument("--no-player-stats", action="store_true",
                     help="hide per-player REBOOT count / being-targeted rate (study data)")
     a = ap.parse_args()
     if a.no_player_stats:
         evalcore.PLAYER_STATS = False
     Panel.detail = a.detail
+    if a.advice:
+        from pipeline import advice_model
+        Panel.advice = advice_model() is not None
+        if not Panel.advice:
+            print("[view] advice: no model (models/advisor.json) - run: python advisor.py fit", flush=True)
     if a.live and a.source is None:
         sys.exit("--live needs a capture device index")
     if a.headless:

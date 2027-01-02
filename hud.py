@@ -286,3 +286,20 @@ def self_score(img):
     txt = (ocr_text(img, SELF_SCORE) or "").upper().replace("O", "0").replace("D", "0")
     m = re.search(r"SC\w{0,3}[:.]?\s*(\d{1,4})$", txt.replace(" ", ""))
     return int(m.group(1)) if m else None
+
+
+# recorder's own AP bar (bottom left, under the AP number), 1920x1080
+OWN_AP_BAR = (892, 899, 120, 485)      # y0, y1, x0, x1
+OWN_AP_FULL = 0.94                     # share of lit columns at full AP (the bar has end caps)
+
+
+def own_ap_bar(img):
+    """Recorder's AP share from its own AP bar (0..1), None when no bar is visible."""
+    y0, y1, x0, x1 = OWN_AP_BAR
+    g = cv2.cvtColor(img[y0 - 8:y1 + 7, x0:x1], cv2.COLOR_BGR2GRAY).astype(np.int16)
+    col = g[8:8 + (y1 - y0)].max(0)
+    env = np.maximum(g[:5].mean(0), g[-5:].mean(0))
+    lit = (col - env > 40) & (col > 150)
+    if lit.mean() < 0.01:
+        return None
+    return float(min(1.0, lit.mean() / OWN_AP_FULL))

@@ -133,5 +133,10 @@ check("advisor: best = the miri enemy with a kill weight on lock x miri", b0.sta
 ks, kr, kt = advisor.samples(dict(rows=rows), 10.0)
 check("advisor samples: kill rows per candidate", len(ks) == 3 and any(k[1] == 4 and k[-1] for k in ks), ks)
 check("win_delta: more lead, higher win rate", advisor.win_delta(0.5, 100.0, 50) > 0)
+adv2 = advisor.Advisor(mdl)
+adv2.best = "敵1を狙う"
+a2 = adv2.tick(ra, 0.5, 100.0)
+check("advisor: a clearly better move replaces the held best at once",
+      a2["best"] == a2["moves"][0]["move"] or a2["moves"][0]["dp"] - next(m["dp"] for m in a2["moves"] if m["move"] == a2["best"]) < advisor.SWITCH_NOW_DP, a2["best"])
 
 print("RESULT", "OK" if not fails else "FAIL " + ", ".join(fails))

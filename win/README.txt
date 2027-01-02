@@ -6,6 +6,8 @@ run.bat 0 --live             -> capture device 0 (OBS Virtual Camera), streaming
 run.bat match.mp4 --self-slot 2   -> recorder's own panel slot (default: auto-detect)
 run.bat match.mp4 --no-audio -> play without sound
 run.bat match.mp4 --detail   -> start with 表示 > 詳細表示 on (evaluation log, team-play score, analysis stats)
+run.bat match.mp4 --advice   -> start with 表示 > 録画者の手（実験版） on (lock target / distance / retreat / best move;
+                                experimental, not validated; reads the lock-on reticle every 1 s, so a bit slower)
 
 Menu:
   ファイル  動画を開く… (Ctrl+O) / 閉じる / 終了   -- another video can be opened at any time

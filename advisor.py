@@ -51,6 +51,7 @@ KINDS = ("hide", "flee")
 KIND_JA = {"hide": "隠れる", "flee": "ブーストで離れる"}
 SMOOTH = 0.5
 SWITCH_TICKS = 3
+SWITCH_NOW_DP = 0.01           # a move this much better (win rate) replaces the best at once
 MODEL_PATH = os.path.join(learn.ROOT, "models", "advisor.json")
 W_LEAD = 1.416                 # evalcore model 9
 
@@ -353,7 +354,8 @@ class Advisor:
         a["retreat"]["p_should_s"] = self._ema("ret", a["retreat"]["p_should"])
         top = a["moves"][0]["move"]
         names = [m["move"] for m in a["moves"]]
-        if self.best not in names:
+        dp = {m["move"]: m["dp"] for m in a["moves"]}
+        if self.best not in names or dp[top] - dp[self.best] >= SWITCH_NOW_DP:
             self.best = top; self.challenger, self.run = None, 0
         elif top != self.best:
             self.run = self.run + 1 if top == self.challenger else 1

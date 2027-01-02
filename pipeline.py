@@ -30,16 +30,86 @@ class _Prof:
             self.t = now
 
 
-def analyze(ev, t, img, n, timer_every=4, prof=None):
-    """Observe the HUD on one frame and feed the Evaluator (live / recording / replay path)."""
-    obs = observe(ev, img, n, timer_every, prof)
+def analyze(ev, t, img, n, timer_every=4, prof=None, advise=0):
+    """Observe the HUD on one frame and feed the Evaluator (live / recording / replay path).
+    advise=k: also read the lock-on target every k-th tick and add res["advice"] (advisor.py,
+    experimental); the reading is held in between."""
+    obs = observe(ev, img, n, timer_every, prof, read_lock=advise, own_bar=bool(advise))
     T = _Prof(prof)
     res = evaluate(ev, t, obs)
     T("evaluate")
+    if advise:
+        res["advice"] = _advise(ev, res, obs, n, advise)
+        T("advice")
     return res
 
 
-def observe(ev, img, n, timer_every=4, prof=None, timer_all=False, read_lock=False):
+_ADV_MODEL = []
+
+
+def advice_model():
+    """advisor.json next to the program (models/) or in the dataset; None when not fitted."""
+    if not _ADV_MODEL:
+        import advisor
+        here = os.path.dirname(os.path.abspath(__file__))
+        m = None
+        for p in (os.path.join(here, "models", "advisor.json"), advisor.MODEL_PATH):
+            if os.path.exists(p):
+                m = advisor.load_model(p)
+                break
+        _ADV_MODEL.append(m)
+    return _ADV_MODEL[0]
+
+
+def advice_raw(ev, res, lock):
+    """Evaluator output + lock reading -> the per-tick state advisor.py works on."""
+    return dict(states=[(s or "?")[0] for s in res["states"]],
+                ap=[None if (s.ap_f is None or math.isnan(s.ap_f)) else s.ap_f for s in ev.slots], unit_v=list(res["unit_v"]), ta_left=list(res["ta_left"]),
+                tgt=list(res.get("tgt_now") or [0] * 6), priority=res["priority"], self_slot=res["self_slot"],
+                lock_slot=None if not lock or lock[0] is None else 2 + int(lock[0]),
+                lock_dist=None if not lock else lock[1])
+
+
+def _advise(ev, res, obs, n, k):
+    model = advice_model()
+    if model is None or res.get("p") is None or res.get("final"):
+        return None
+    if not hasattr(ev, "_advisor"):
+        import advisor
+        ev._advisor, ev._adv_lock, ev._adv_bar = advisor.Advisor(model), (None, -99), []
+    self_slot = res["self_slot"]
+    if self_slot is None:
+        self_slot = _guess_self(ev, obs)
+    if not obs["dim"] and n % int(k) == 0:
+        ev._adv_lock = (obs.get("lock"), n)
+    lock, at = ev._adv_lock
+    if n - at > 2 * int(k):                  # stale (recorder was down / seek): no lock known
+        lock = None
+    raw = advice_raw(ev, res, lock)
+    raw["self_slot"] = self_slot
+    if self_slot is None:
+        return None
+    return ev._advisor.tick(raw, res["p"], res["rem"])
+
+
+def _guess_self(ev, obs):
+    """Recorder's slot before it has been destroyed once (the usual way to learn it): the own
+    team's panel AP bar that follows the recorder's own AP bar (bottom left)."""
+    b = obs.get("own_bar")
+    aps = [s.ap_f for s in ev.slots[:3]]
+    if b is not None and not any(a is None or math.isnan(a) for a in aps):
+        ev._adv_bar.append((b, aps))
+        del ev._adv_bar[:-40]
+    if len(ev._adv_bar) < 6:
+        return None
+    err = [sum(abs(b - a[i]) for b, a in ev._adv_bar) / len(ev._adv_bar) for i in range(3)]
+    order = sorted(range(3), key=lambda i: err[i])
+    if err[order[0]] < 0.08 and err[order[1]] - err[order[0]] > 0.03:
+        return order[0]
+    return None
+
+
+def observe(ev, img, n, timer_every=4, prof=None, timer_all=False, read_lock=False, own_bar=False):
     """HUD readings of one frame -> plain dict (JSON-serialisable): the input of evaluate().
 
     Uses the evaluator only for what decides WHAT is read: the timer OCR cadence and the kill-feed
@@ -102,14 +172,16 @@ def observe(ev, img, n, timer_every=4, prof=None, timer_all=False, read_lock=Fal
     if cv and any(cv):
         own = "green" if cv[1] > cv[0] else "purple"
     # read_lock: datasets only - the reticle OCR costs 60-300 ms and the live evaluation does not use it
-    lk = None if (dim or not read_lock) else lockon.read(img, {"green": "purple", "purple": "green"}.get(own))
+    lk = None if (dim or not read_lock or n % int(read_lock)) else \
+        lockon.read(img, {"green": "purple", "purple": "green"}.get(own))
     T("lock")
     return dict(n=n, dim=bool(dim), restored=bool(restored), self_hint=self_hint,
                 ap=[float(x) for x in ap], rb=[bool(x) for x in rb], ta=[float(x) for x in ta],
                 pri=[int(x) for x in pri], tgt=None if tgt is None else [int(x) for x in tgt],
                 pa=pa, pe=pe, tm=tm, timer_all=bool(timer_all),
                 feed=[list(f) for f in feed], engage=bool(eng), own_colour=hud.own_colour(src),
-                self_score=sscore, lock=None if lk is None else [lk["target"], lk["dist"]])
+                self_score=sscore, lock=None if lk is None else [lk["target"], lk["dist"]],
+                **({"own_bar": None if dim else hud.own_ap_bar(src)} if own_bar else {}))
 
 
 def evaluate(ev, t, obs, timer_every=4):

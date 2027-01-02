@@ -9,7 +9,10 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCES = ["realtime.py", "hud.py", "evalcore.py", "pipeline.py", "killfeed.py", "capture.py",
-           "overlay_server.py", "version.py", "wincap.py", "hud_overlay.py", "dataset.py", "steamrec.py", "lockon.py"]
+           "overlay_server.py", "version.py", "wincap.py", "hud_overlay.py", "dataset.py", "steamrec.py", "lockon.py",
+           "advisor.py", "learn.py"]
+# fitted advisor model (coefficients only, no recordings): enables 表示 → 録画者の手（実験版）
+MODELS = [("dataset/models/advisor.json", "models/advisor.json")]
 WIN_FILES = ["run.bat", "run_overlay.bat", "run_dataset.bat", "run.ps1", "requirements.txt", "README.txt"]
 
 
@@ -23,6 +26,12 @@ def main():
         for f in SOURCES:
             z.write(os.path.join(ROOT, f), f)
             n += 1
+        for src, dst in MODELS:
+            if os.path.exists(os.path.join(ROOT, src)):
+                z.write(os.path.join(ROOT, src), dst)
+                n += 1
+            else:
+                print(f"note: {src} missing (run: python advisor.py fit) - advice disabled in the package")
         for base, _, files in os.walk(os.path.join(ROOT, "overlay")):
             for f in sorted(files):
                 p = os.path.join(base, f)

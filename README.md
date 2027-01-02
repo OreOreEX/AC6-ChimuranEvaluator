@@ -48,6 +48,7 @@ uv pip install -r win/requirements.txt
 python realtime.py                    # 起動後にメニュー「ファイル → 動画を開く…」(Ctrl+O)
 python realtime.py match.mp4          # 指定した録画を開いて再生
 python realtime.py match.mp4 --detail # 詳細表示をオンにして起動
+python realtime.py match.mp4 --advice # 録画者の手（実験版）をオンにして起動（要 advisor.py fit）
 python realtime.py 0 --live           # キャプチャデバイス（OBS 仮想カメラ等）を入力
 ```
 
@@ -58,6 +59,7 @@ python realtime.py 0 --live           # キャプチャデバイス（OBS 仮想
 | シーク | 再生バーをクリック / ドラッグ |
 | 音量 / ミュート | ↑ ↓、M、再生バー右端のスライダー |
 | 詳細表示の切替 | D、「表示 → 詳細表示」 |
+| 録画者の手（実験版）の切替 | A、「表示 → 録画者の手」。`--advice` で最初からオン |
 | 別の動画を開く | Ctrl+O |
 | 終了 | Q / Esc |
 
