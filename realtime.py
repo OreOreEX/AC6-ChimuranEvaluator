@@ -42,7 +42,7 @@ from evalcore import Evaluator, TA, MIRI, REBOOT  # noqa: E402
 from pipeline import LOG_COLS, analyze, log_row  # noqa: E402
 
 VW, VH = 1280, 720      # default video area (native pixels)
-SIDE_L, SIDE_R = 400, 340   # side panel: left column (win rate, graph, units) + right column (手 / log)
+SIDE_L, SIDE_R = 400, 460   # side panel: left column (win rate, graph, units) + right column (手 / log)
 SIDE = SIDE_L + SIDE_R
 CB = 52                 # control bar height (native pixels, never scaled)
 PH = VH + CB            # default window height
@@ -73,6 +73,14 @@ STATE_JA = {"alive": "", TA: "TA", MIRI: "ミリ", REBOOT: "REBOOT"}
 # panel log colours by category: team-play score / eval move / plain event
 EVENT_RGB = {"play": (255, 190, 110), "eval": (120, 210, 255), "rec": (255, 150, 200)}
 ACT_RGB = (255, 120, 190)   # 行動の正しさ line in the graph
+# side-panel surface & semantic colours
+BG_PANEL = (24, 24, 28)
+CARD_BG, CARD_BD = (32, 34, 41), (54, 58, 70)
+BEST_BG, BEST_BD = (40, 37, 29), (118, 98, 44)
+BAR_BG, BAR_TICK = (48, 51, 60), (82, 86, 100)
+TXT_HI, TXT_MID, TXT_DIM = (238, 240, 244), (166, 172, 184), (118, 122, 134)
+COL_OK, COL_WARN, COL_BAD = (88, 214, 130), (255, 186, 72), (245, 92, 92)
+COL_GOLD, COL_CALM, COL_MARK = (255, 212, 64), (120, 178, 202), (130, 224, 255)
 EVENT_LINES = 40         # newest log lines kept for the right column (as many as fit are shown)
 FONT_CANDIDATES = [r"C:\Windows\Fonts\meiryo.ttc", r"C:\Windows\Fonts\YuGothM.ttc",
                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -86,7 +94,7 @@ def load_font(size):
     return ImageFont.load_default()
 
 
-F = {s: load_font(s) for s in (11, 13, 15, 18, 22, 46)}
+F = {s: load_font(s) for s in (11, 12, 13, 14, 15, 16, 18, 20, 22, 36, 46)}
 
 
 class FrameReader:
@@ -289,72 +297,273 @@ class Panel:
     advice = False                     # 録画者の手（実験版）の4行
 
     @staticmethod
-    def _log(d, x, y0, y1, evs):
+    def _rtext(d, rx, y, txt, font, fill):
+        d.text((rx - d.textlength(txt, font=font), y), txt, font=font, fill=fill)
+
+    @staticmethod
+    def _prob_col(p, invert=False):
+        if p is None:
+            return TXT_DIM
+        if invert:
+            return COL_BAD if p >= 0.5 else (COL_WARN if p >= 0.25 else COL_CALM)
+        return COL_OK if p >= 0.5 else (COL_WARN if p >= 0.3 else COL_BAD)
+
+    @staticmethod
+    def _gauge(d, x0, y, w, h, val, fill, mark=None, mid_tick=True):
+        r = max(1, h // 2)
+        d.rounded_rectangle((x0, y, x0 + w, y + h), radius=r, fill=BAR_BG)
+        if val is not None:
+            v = max(0.0, min(1.0, float(val)))
+            fw = int(round(w * v))
+            if fw > 0:
+                fw = max(fw, min(w, 3))
+                d.rounded_rectangle((x0, y, x0 + fw, y + h), radius=min(r, fw // 2), fill=fill)
+        if mid_tick:
+            mx = x0 + w // 2
+            d.line((mx, y + 1, mx, y + h - 1), fill=BAR_TICK)
+        if mark is not None:
+            kx = x0 + int(round(w * max(0.0, min(1.0, float(mark)))))
+            d.rectangle((kx - 1, y - 2, kx + 1, y + h + 2), fill=COL_MARK)
+
+    @staticmethod
+    def _pill(d, x, y, txt, font, fg, bg, pad_x=6, pad_y=2):
+        tw = int(round(d.textlength(txt, font=font)))
+        bb = font.getbbox(txt)
+        th = bb[3] - bb[1]
+        pw = tw + pad_x * 2
+        ph = th + pad_y * 2
+        d.rounded_rectangle((x, y, x + pw, y + ph), radius=4, fill=bg)
+        d.text((x + pad_x, y + pad_y - bb[1]), txt, font=font, fill=fg)
+        return pw
+
+    @staticmethod
+    def _fmt_dp(dp):
+        v = dp * 100.0
+        if abs(v) < 0.05:
+            v = 0.0
+        return f"{v:+.1f}%"
+
+    @staticmethod
+    def _log(d, x, y0, y1, evs, compact=False):
         """Log lines (newest at the bottom) in the right column between y0 and y1; long lines wrap."""
-        d.text((x, y0), "ログ", font=F[13], fill=(130, 130, 130))
-        y0 += 20
-        maxw = SIDE - x - 12
-        vis = []
+        if y1 - y0 < 36:
+            return
+        fh = F[12 if compact else 13]
+        fl = F[12 if compact else 13]
+        lh = 16 if compact else 18
+        d.text((x, y0), "ログ", font=fh, fill=TXT_MID)
+        lw = d.textlength("ログ", font=fh)
+        d.line((x + lw + 8, y0 + (7 if compact else 8), SIDE - 14, y0 + (7 if compact else 8)), fill=CARD_BD)
+        y0 += 20 if compact else 22
+        maxw = SIDE - x - 14
+        indent_w = d.textlength("  ", font=fl)
+        # Wrap per event so oldest events are dropped cleanly without leaving orphaned tail lines.
+        chunks = []
         for txt, cat in evs:
-            line, first = "", True
+            lines, line, first = [], "", True
+            n = len(txt)
             for i, ch in enumerate(txt):
-                if d.textlength(line + ch, font=F[13]) > maxw - (0 if first else 14) and len(txt) - i > 2:
-                    vis.append((line if first else "  " + line, cat))
+                lim = maxw if first else (maxw - indent_w)
+                w_next = d.textlength(line + ch, font=fl)
+                # Allow a single trailing closing punctuation to hang slightly into the 14px margin
+                if line and w_next > lim and not (i == n - 1 and ch in ")）。」、" and w_next <= lim + 6):
+                    lines.append((line if first else "  " + line, cat))
                     line, first = ch, False
                 else:
                     line += ch
-            vis.append((line if first else "  " + line, cat))
-        nfit = max(0, (y1 - y0) // 18)
-        vis = vis[-nfit:] if nfit else []
-        y = max(y0, y1 - 18 * len(vis))
+            if line or not lines:
+                lines.append((line if first else "  " + line, cat))
+            chunks.append(lines)
+        nfit = max(0, (y1 - y0) // lh)
+        if not nfit:
+            return
+        vis = []
+        for lines in reversed(chunks):
+            if len(vis) + len(lines) <= nfit:
+                vis = lines + vis
+            else:
+                if not vis:
+                    vis = lines[-nfit:]
+                break
+        y = y0
         for txt, cat in vis:
-            d.text((x, y), txt, font=F[13], fill=EVENT_RGB.get(cat, (190, 190, 190)))
-            y += 18
+            d.text((x, y), txt, font=fl, fill=EVENT_RGB.get(cat, (196, 200, 208)))
+            y += lh
 
     @staticmethod
-    def _advice(d, y, a, x=12):
-        """ロック先 / 距離 / 退く / 最善手 (advisor.py).  Returns the new y."""
-        g, w = (170, 170, 170), (230, 230, 230)
-        d.text((x, y), "録画者の手（実験版・精度未検証）", font=F[13], fill=(255, 150, 200))
-        y += 18
+    def _advice_header(d, x, y, w, compact=False):
+        bar_h = 15 if compact else 18
+        d.rounded_rectangle((x, y + 2, x + 4, y + 2 + bar_h), radius=2, fill=ACT_RGB)
+        d.text((x + 11, y), "録画者の手", font=F[15 if compact else 18], fill=TXT_HI)
+        Panel._rtext(d, x + w, y + (3 if compact else 5), "実験版・精度未検証", F[11], TXT_DIM)
+        return y + (22 if compact else 28)
+
+    @staticmethod
+    def _advice_empty(d, y, why, sub, x=12, w=320, compact=False):
+        y = Panel._advice_header(d, x, y, w, compact=compact)
+        ch = 40 if compact else 54
+        d.rounded_rectangle((x, y, x + w, y + ch), radius=6, fill=CARD_BG, outline=CARD_BD)
+        dot_c = COL_WARN if "REBOOT" in why else TXT_DIM
+        d.ellipse((x + 12, y + (11 if compact else 14), x + 19, y + (18 if compact else 21)), fill=dot_c)
+        d.text((x + 26, y + (6 if compact else 9)), why, font=F[14 if compact else 15],
+               fill=COL_WARN if "REBOOT" in why else TXT_MID)
+        if sub:
+            d.text((x + 26, y + (23 if compact else 30)), sub, font=F[11 if compact else 12], fill=TXT_DIM)
+        return y + ch + (8 if compact else 12)
+
+    @staticmethod
+    def _advice(d, y, a, x=12, w=320, compact=False):
+        """録画者の手 (advisor.py): 最善手・候補手カード + 4指標ゲージカード. Returns the new y."""
+        y = Panel._advice_header(d, x, y, w, compact=compact)
+        rx = x + w
+        ix0, ix1 = x + 14, rx - 12
+
+        # ---- Card 1: 最善手 & 候補手 (top 3)
+        moves = a.get("moves") or []
+        mv = next((m for m in moves if m["move"] == a.get("best")), moves[0]) if moves else None
+        others = [m for m in moves if mv and m["move"] != mv["move"]][:2]
+        own_low = bool(a.get("own_low"))
+        if compact:
+            c1_h = 8 + 22 + (5 + 17 * len(others) if others else 0) + (18 if own_low else 0) + 6
+        else:
+            c1_h = 10 + 17 + 28 + (9 + 23 * len(others) if others else 0) + (24 if own_low else 0) + 8
+        d.rounded_rectangle((x, y, rx, y + c1_h), radius=6, fill=BEST_BG, outline=BEST_BD)
+        d.rounded_rectangle((x + 1, y + 5, x + 5, y + c1_h - 5), radius=2, fill=COL_GOLD)
+        cy = y + (8 if compact else 10)
+        if mv:
+            dp_s = Panel._fmt_dp(mv["dp"])
+            dp_c = COL_GOLD if mv["dp"] > -0.0005 else COL_WARN
+            if compact:
+                pw = Panel._pill(d, ix0, cy + 2, "最善", F[11], (28, 24, 14), COL_GOLD, pad_x=5, pad_y=1)
+                d.text((ix0 + pw + 7, cy), mv["move"], font=F[16], fill=COL_GOLD)
+                Panel._rtext(d, ix1, cy + 1, f"勝率 {dp_s}", F[14], dp_c)
+                cy += 22
+            else:
+                d.text((ix0, cy), "最善手", font=F[12], fill=COL_GOLD)
+                Panel._rtext(d, ix1, cy, "勝率変化", F[12], TXT_DIM)
+                cy += 17
+                d.text((ix0, cy), mv["move"], font=F[20], fill=COL_GOLD)
+                Panel._rtext(d, ix1, cy, dp_s, F[20], dp_c)
+                cy += 28
+            if others:
+                cy += 2 if compact else 4
+                d.line((ix0, cy, ix1, cy), fill=(72, 66, 50))
+                cy += 3 if compact else 5
+                f_cand = F[12 if compact else 14]
+                row_h = 17 if compact else 23
+                for idx, m in enumerate(others, start=2):
+                    rk = f"{idx}."
+                    d.text((ix0, cy), rk, font=f_cand, fill=TXT_DIM)
+                    d.text((ix0 + (18 if compact else 22), cy), m["move"], font=f_cand,
+                           fill=TXT_HI if idx == 2 else TXT_MID)
+                    mdp = m["dp"]
+                    mc = COL_OK if mdp >= 0.0005 else (COL_BAD if mdp <= -0.0005 else TXT_MID)
+                    Panel._rtext(d, ix1, cy, Panel._fmt_dp(mdp), f_cand, mc)
+                    cy += row_h
+        else:
+            d.text((ix0, cy), "候補手なし", font=F[15], fill=TXT_DIM)
+            cy += 24
+        if own_low:
+            cy += 2
+            note = "▲ 自機ミリ/TA: 乗り換え候補外" if compact else "▲ 自機ミリ/TA: 生存優先（乗り換え候補外）"
+            d.text((ix0, cy), note, font=F[11 if compact else 12], fill=COL_WARN)
+        y += c1_h + (6 if compact else 10)
+
+        # ---- Card 2: 4 Probability Gauges (ロック先 / 10秒生存・距離 / 行動の正しさ / 退く判断)
+        pad_t = 8 if compact else 11
+        bar_h = 6 if compact else 8
+        txt_h = 18 if compact else 23
+        row_gap = 8 if compact else 14
+        step_h = txt_h + bar_h + row_gap
+        c2_h = pad_t + step_h * 3 + txt_h + bar_h + pad_t
+        d.rounded_rectangle((x, y, rx, y + c2_h), radius=6, fill=CARD_BG, outline=CARD_BD)
+        gx0, gx1 = x + 12, rx - 12
+        gw = gx1 - gx0
+        gy = y + pad_t
+        f_lab = F[12 if compact else 14]
+        f_ctx = F[11 if compact else 13]
+        f_val = F[13 if compact else 16]
+        val_dy = -1 if compact else -2
+        ctx_dy = 1
+
+        # 1) ロック先
         lk = a.get("lock")
+        d.text((gx0, gy), "ロック先", font=f_lab, fill=TXT_MID)
+        cx = gx0 + int(d.textlength("ロック先", font=f_lab)) + 8
         if lk and lk.get("target") is not None and lk.get("p_correct_s") is not None:
             pc = lk["p_correct_s"]
-            txt = f"ロック先  敵{lk['target']}  正しさ {pc * 100:.0f}%" + (
-                "" if lk["best"] == lk["target"] else f"（最善: 敵{lk['best']}）")
-            d.text((x, y), txt, font=F[15], fill=(120, 220, 120) if pc >= 0.5 else (255, 190, 110))
+            col = Panel._prob_col(pc)
+            pw = Panel._pill(d, cx, gy + (0 if compact else 1), f"敵{lk['target']}", f_ctx,
+                             TXT_HI, (54, 58, 72), pad_x=5, pad_y=1)
+            cx += pw + 8
+            if lk.get("best") is not None and lk["best"] != lk["target"]:
+                d.text((cx, gy + ctx_dy), f"→ 最善: 敵{lk['best']}", font=f_ctx, fill=COL_WARN)
+            elif pc >= 0.5:
+                d.text((cx, gy + ctx_dy), "最善一致", font=f_ctx, fill=COL_OK)
+            else:
+                d.text((cx, gy + ctx_dy), "最善候補", font=f_ctx, fill=TXT_MID)
+            Panel._rtext(d, gx1, gy + val_dy, f"{pc * 100:.0f}%", f_val, col)
+            Panel._gauge(d, gx0, gy + txt_h, gw, bar_h, pc, col)
         else:
-            d.text((x, y), "ロック先  読み取りなし", font=F[15], fill=g)
-        y += 20
-        ds = a["dist"]
+            d.text((cx, gy + ctx_dy), "読み取りなし", font=f_ctx, fill=TXT_DIM)
+            Panel._rtext(d, gx1, gy + val_dy, "--%", f_val, TXT_DIM)
+            Panel._gauge(d, gx0, gy + txt_h, gw, bar_h, None, TXT_DIM)
+        gy += step_h
+
+        # 2) 10秒生存・距離
+        ds = a.get("dist") or {}
+        surv = ds.get("surv_now_s")
+        col = Panel._prob_col(surv)
+        d.text((gx0, gy), "10秒生存", font=f_lab, fill=TXT_MID)
+        cx = gx0 + int(d.textlength("10秒生存", font=f_lab)) + 8
         if ds.get("now") is not None:
-            txt = f"距離  {ds['now']:.0f}m 生存 {ds['surv_now_s'] * 100:.0f}%  → 推奨 {ds['best']}m {ds['surv_best'] * 100:.0f}%"
+            dtxt = f"{ds['now']:.0f}m → 推奨 {ds['best']}m ({ds['surv_best'] * 100:.0f}%)"
+            d.text((cx, gy + ctx_dy), dtxt, font=f_ctx, fill=TXT_HI)
+            mark = ds.get("surv_best")
         else:
-            txt = f"距離  不明  生存 {ds['surv_now_s'] * 100:.0f}%"
-        d.text((x, y), txt, font=F[15], fill=w)
-        y += 20
+            dtxt = f"距離不明（推奨 {ds['best']}m）" if ds.get("best") is not None else "距離不明"
+            d.text((cx, gy + ctx_dy), dtxt, font=f_ctx, fill=TXT_DIM)
+            mark = None
+        Panel._rtext(d, gx1, gy + val_dy, f"{surv * 100:.0f}%" if surv is not None else "--%", f_val, col)
+        Panel._gauge(d, gx0, gy + txt_h, gw, bar_h, surv, col, mark=mark)
+        gy += step_h
+
+        # 3) 行動の正しさ
         ac = a.get("action")
-        if ac and ac.get("p_s") is not None:
-            d.text((x, y), f"行動の正しさ  {ac['p_s'] * 100:.0f}%（{ac['move']}、最善との差 {ac['gap_dp'] * 100:.1f}%）",
-                   font=F[13], fill=ACT_RGB)
-            y += 18
-        rt = a["retreat"]
-        ps = rt.get("p_should_s") or 0.0
-        d.text((x, y), f"退く  {ps * 100:.0f}%（{rt['how']}）", font=F[15],
-               fill=(255, 90, 90) if ps >= 0.5 else w)
-        y += 20
-        mv = next((m for m in a["moves"] if m["move"] == a.get("best")), a["moves"][0])
-        sec = next((m for m in a["moves"] if m["move"] != mv["move"]), None)
-        txt = f"最善手  {mv['move']}（勝率 {mv['dp'] * 100:+.1f}%）"
-        d.text((x, y), txt, font=F[15], fill=(255, 210, 0))
-        y += 20
-        if sec:
-            d.text((x + 12, y), f"次点: {sec['move']}（{sec['dp'] * 100:+.1f}%）", font=F[13], fill=g)
-            y += 18
-        if a.get("own_low"):
-            d.text((x + 12, y), "自機ミリ/TA: 乗り換えは候補外", font=F[13], fill=(200, 170, 90))
-            y += 18
-        return y + 4
+        has_ac = bool(ac and ac.get("p_s") is not None)
+        dy_dot = 4 if compact else 5
+        d.ellipse((gx0, gy + dy_dot, gx0 + 7, gy + dy_dot + 7), fill=ACT_RGB if has_ac else (115, 68, 95))
+        d.text((gx0 + 11, gy), "行動の正しさ", font=f_lab, fill=TXT_MID)
+        cx = gx0 + 11 + int(d.textlength("行動の正しさ", font=f_lab)) + 8
+        if has_ac:
+            pa = ac["p_s"]
+            col = Panel._prob_col(pa)
+            gap = ac.get("gap_dp") or 0.0
+            d.text((cx, gy + ctx_dy), f"{ac['move']}  差{gap * 100:.1f}%", font=f_ctx, fill=TXT_HI)
+            Panel._rtext(d, gx1, gy + val_dy, f"{pa * 100:.0f}%", f_val, col)
+            Panel._gauge(d, gx0, gy + txt_h, gw, bar_h, pa, col)
+        else:
+            d.text((cx, gy + ctx_dy), "判定なし", font=f_ctx, fill=TXT_DIM)
+            Panel._rtext(d, gx1, gy + val_dy, "--%", f_val, TXT_DIM)
+            Panel._gauge(d, gx0, gy + txt_h, gw, bar_h, None, TXT_DIM)
+        gy += step_h
+
+        # 4) 退く判断
+        rt = a.get("retreat") or {}
+        ps = rt.get("p_should_s")
+        ps_v = 0.0 if ps is None else ps
+        col = Panel._prob_col(ps_v, invert=True)
+        d.text((gx0, gy), "退く判断", font=f_lab, fill=TXT_MID)
+        cx = gx0 + int(d.textlength("退く判断", font=f_lab)) + 8
+        how = rt.get("how") or ""
+        if ps_v >= 0.5:
+            d.text((cx, gy + ctx_dy), f"推奨: {how}", font=f_ctx, fill=COL_BAD)
+        else:
+            d.text((cx, gy + ctx_dy), f"手段: {how}" if how else "", font=f_ctx, fill=TXT_MID)
+        Panel._rtext(d, gx1, gy + val_dy, f"{ps_v * 100:.0f}%", f_val, col)
+        Panel._gauge(d, gx0, gy + txt_h, gw, bar_h, ps_v, col)
+
+        return y + c2_h + (8 if compact else 12)
 
     def __init__(self):
         self.cache, self.last, self.h = None, 0.0, PH
@@ -370,7 +579,9 @@ class Panel:
     def render(self, an, play_t, fps_disp, live):
         H = self.h
         SL = SIDE_L
-        im = Image.new("RGB", (SIDE, H), (24, 24, 28))
+        compact_r = H < 560
+        compact_l = H < 540
+        im = Image.new("RGB", (SIDE, H), BG_PANEL)
         d = ImageDraw.Draw(im)
         d.line((SL, 8, SL, H - 8), fill=(55, 55, 62))
         P = int(play_t * an.hz)
@@ -402,12 +613,13 @@ class Panel:
             evs = [(t, None) for t in map(evalcore.event_text_basic, evs) if t][-EVENT_LINES:]
         with an.lock:
             pm = list(an.proc_ms[-60:])
-        y = 8
-        d.text((12, y), "AC6 3v3 評価値", font=F[18], fill=(210, 210, 210))
+        y = 6 if compact_l else 8
+        d.text((12, y), "AC6 3v3 評価値", font=F[16 if compact_l else 18], fill=(210, 210, 210))
         if r and r["rem"] is not None:
             rem = int(r["rem"])
-            d.text((SL - 70, y), f"{rem // 60:02d}:{rem % 60:02d}", font=F[18], fill=(210, 210, 210))
-        y += 30
+            self._rtext(d, SL - 12, y, f"{rem // 60:02d}:{rem % 60:02d}",
+                        F[16 if compact_l else 18], (210, 210, 210))
+        y += 24 if compact_l else 30
         if not r or r["p"] is None:
             if r is None:
                 msg = "解析中…" if P > 2 else "試合開始待ち…"
@@ -422,36 +634,41 @@ class Panel:
             else:
                 msg = "HUD読み取り待ち…"
             d.text((12, y), msg, font=F[22], fill=(150, 150, 150))
-            self._log(d, SL + 12, 10, H - 10, evs)
+            self._log(d, SL + 14, 10, H - 10, evs, compact=compact_r)
             return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
         p, sit = r["p"], r["sit_s"]
         # --- win probability
-        d.text((12, y), "勝率", font=F[15], fill=(170, 170, 170))
-        d.text((12, y + 16), f"{p * 100:.0f}%", font=F[46], fill=OWN_RGB if p >= 0.5 else ENEMY_RGB)
-        d.text((150, y + 22), f"自 {r['pa']}", font=F[18], fill=OWN_RGB)
-        d.text((150, y + 46), f"敵 {r['pe']}", font=F[18], fill=ENEMY_RGB)
+        f_big = F[36] if compact_l else F[46]
+        d.text((12, y), "勝率", font=F[13 if compact_l else 15], fill=(170, 170, 170))
+        d.text((12, y + (14 if compact_l else 16)), f"{p * 100:.0f}%", font=f_big,
+               fill=OWN_RGB if p >= 0.5 else ENEMY_RGB)
+        d.text((150, y + (16 if compact_l else 22)), f"自 {r['pa']}", font=F[15 if compact_l else 18], fill=OWN_RGB)
+        d.text((150, y + (36 if compact_l else 46)), f"敵 {r['pe']}", font=F[15 if compact_l else 18], fill=ENEMY_RGB)
         # --- 評価値 (shogi style: point-equivalents, own perspective; 1 kill = 109)
         lab = label_of(sit)
         lc = OWN_RGB if lab == "有利" else (ENEMY_RGB if lab == "不利" else (200, 200, 200))
         ev_txt = f"{r['eval_s']:+.0f}"
-        d.text((262, y), f"評価値（{lab}）", font=F[15], fill=(170, 170, 170))
-        d.text((262, y + 16), ev_txt, font=F[46 if len(ev_txt) <= 4 else 36], fill=lc)
-        y += 82
+        d.text((262, y), f"評価値（{lab}）", font=F[13 if compact_l else 15], fill=(170, 170, 170))
+        ev_sz = 36 if (compact_l or len(ev_txt) > 4) else 46
+        d.text((262, y + (14 if compact_l else 16)), ev_txt, font=F[ev_sz], fill=lc)
+        y += 62 if compact_l else 82
         cx, bw = SL // 2, SL // 2 - 16
-        d.rectangle((16, y, SL - 16, y + 12), outline=(70, 70, 70))
+        bh = 10 if compact_l else 12
+        d.rectangle((16, y, SL - 16, y + bh), outline=(70, 70, 70))
         w = int(bw * max(-1.0, min(1.0, sit / 100)))
-        d.rectangle((min(cx, cx + w), y + 1, max(cx, cx + w), y + 11), fill=lc)
-        d.line((cx, y - 3, cx, y + 15), fill=(255, 255, 255))
-        d.text((16, y + 14), "敵有利", font=F[13], fill=(130, 130, 130))
-        d.text((SL - 58, y + 14), "自有利", font=F[13], fill=(130, 130, 130))
-        y += 38
+        d.rectangle((min(cx, cx + w), y + 1, max(cx, cx + w), y + bh - 1), fill=lc)
+        d.line((cx, y - 3, cx, y + bh + 3), fill=(255, 255, 255))
+        d.text((16, y + bh + 2), "敵有利", font=F[12 if compact_l else 13], fill=(130, 130, 130))
+        self._rtext(d, SL - 16, y + bh + 2, "自有利", F[12 if compact_l else 13], (130, 130, 130))
+        y += 30 if compact_l else 38
         # --- banner: score vs situation disagree (the main goal)
         d_pts = (r["pa"] or 0) - (r["pe"] or 0)
+        ban_h = 26 if compact_l else 30
         if r.get("final"):
             res = "勝利" if d_pts > 0 else ("敗北" if d_pts < 0 else "引き分け")
-            d.rectangle((10, y, SL - 10, y + 30), fill=(60, 60, 70))
-            d.text((20, y + 4), f"試合終了（スコア判定: {res}）", font=F[18], fill=(255, 255, 255))
-            y += 38
+            d.rectangle((10, y, SL - 10, y + ban_h), fill=(60, 60, 70))
+            d.text((20, y + (4 if compact_l else 4)), f"試合終了（スコア判定: {res}）",
+                   font=F[15 if compact_l else 18], fill=(255, 255, 255))
         else:   # always shown during a match
             sc = (d_pts > 0) - (d_pts < 0)
             st = 1 if sit >= 25 else (-1 if sit <= -25 else 0)
@@ -467,13 +684,22 @@ class Panel:
                 bg = (80, 40, 70)
             else:
                 bg = (55, 55, 62)
-            d.rectangle((10, y, SL - 10, y + 30), fill=bg)
-            d.text((20, y + 4), txt, font=F[18], fill=(255, 255, 255))
-            y += 38
+            d.rectangle((10, y, SL - 10, y + ban_h), fill=bg)
+            d.text((20, y + (4 if compact_l else 4)), txt, font=F[15 if compact_l else 18], fill=(255, 255, 255))
+        y += 32 if compact_l else 38
+        # reserve bottom footer space on the left column so short heights never overlap
+        has_seg = r.get("seg_start", 0) > 0 and not live
+        foot_lh = 15 if compact_l else 16
+        foot_lines = (1 if has_seg else 0) + (2 if det else 0)
+        foot_y = H - (foot_lines * foot_lh + 10) if foot_lines else (H - 6)
+        show_pstats = det and evalcore.PLAYER_STATS and bool(r.get("reboots"))
+        unit_step = (44 if show_pstats else 34) if compact_l else (54 if show_pstats else 40)
+        below_min = (20 if compact_l else 24) + unit_step * 2 + ((22 if compact_l else 26) if det else 0)
         # --- graph: win% (white) and situation (orange)
         # clock labels sit in their own strip above the plot; the plot keeps a margin inside the
         # frame so 100 % / 0 % lines never touch the border or the labels
-        gx0, gw, gh, pad = 12, SL - 24, 160, 6   # taller since the log moved to the right column
+        gx0, gw, pad = 12, SL - 24, 6
+        gh = max(56, min(160, foot_y - y - 15 - below_min - (4 if compact_l else 0)))
         ml = r.get("match_len", 180.0)                # 3:00 or 5:00 match
         sx = lambda rem: gx0 + (1 - min(1.0, rem / ml)) * gw  # noqa: E731  x = clock start -> 0:00
         step = 30 if ml <= 180 else 60
@@ -498,21 +724,24 @@ class Panel:
                         if a0 is not None and a1 is not None:
                             d.line([(sx(r0), py(a0)), (sx(r1), py(a1))], fill=ACT_RGB, width=1)
                 d.line([(sx(rm), py(pp)) for rm, pp, _, _ in run], fill=(240, 240, 240), width=2)
-        d.text((gx0 + 4, gy0 + gh + 2), "― 勝率", font=F[13], fill=(240, 240, 240))
-        d.text((gx0 + 70, gy0 + gh + 2), "― 評価値", font=F[13], fill=(255, 170, 60))
+        f_leg = F[12 if compact_l else 13]
+        d.text((gx0 + 4, gy0 + gh + 2), "― 勝率", font=f_leg, fill=(240, 240, 240))
+        d.text((gx0 + 70, gy0 + gh + 2), "― 評価値", font=f_leg, fill=(255, 170, 60))
         if Panel.advice:
-            d.text((gx0 + 150, gy0 + gh + 2), "― 行動の正しさ（実験）", font=F[13], fill=ACT_RGB)
-        y = gy0 + gh + 24
+            d.text((gx0 + 150, gy0 + gh + 2), "― 行動の正しさ（実験）", font=f_leg, fill=ACT_RGB)
+        y = gy0 + gh + (20 if compact_l else 24)
         # --- units
+        f_tag = F[11 if compact_l else 13]
+        bar_u = 12 if compact_l else 14
         for team, name, col in ((0, "自チーム", OWN_RGB), (1, "敵チーム", ENEMY_RGB)):
-            d.text((12, y), name, font=F[15], fill=col)
+            d.text((12, y), name, font=F[14 if compact_l else 15], fill=col)
             x = 90
             for i in range(team * 3, team * 3 + 3):
                 st = r["states"][i]
-                ap = self_ap = r["slot_ap"][i]
-                d.rectangle((x, y + 3, x + 84, y + 17), outline=(80, 80, 80))
+                self_ap = r["slot_ap"][i]
+                d.rectangle((x, y + 3, x + 84, y + 3 + bar_u), outline=(80, 80, 80))
                 if st != REBOOT:
-                    d.rectangle((x + 1, y + 4, x + 1 + int(82 * min(1.0, self_ap)), y + 16),
+                    d.rectangle((x + 1, y + 4, x + 1 + int(82 * min(1.0, self_ap)), y + 2 + bar_u),
                                 fill=STATE_RGB.get(st, (230, 230, 230)))
                 tag = STATE_JA.get(st, "")
                 rl = (r.get("reboot_left") or [None] * 6)[i]
@@ -525,71 +754,73 @@ class Panel:
                     tag = "TA後"
                 if r["priority"] == i:
                     tag = "！" + tag
+                tag_y = y + bar_u + 4
                 if r.get("self_slot") == i:
-                    d.text((x + 70, y + 18), "録", font=F[13], fill=(170, 170, 170))
+                    d.text((x + 70, tag_y), "録", font=f_tag, fill=(170, 170, 170))
                 if tag:
-                    d.text((x + 2, y + 18), tag, font=F[13], fill=STATE_RGB.get(st, (255, 220, 0))
+                    d.text((x + 2, tag_y), tag, font=f_tag, fill=STATE_RGB.get(st, (255, 220, 0))
                            if "！" not in tag else (255, 210, 0))
-                if det and evalcore.PLAYER_STATS and r.get("reboots"):
+                if show_pstats:
                     # study stats (to be masked later): REBOOT count / being-targeted rate
-                    d.text((x + 2, y + 34), f"REB{r['reboots'][i]} 被T{r['tgt_rate'][i]:.0f}%",
-                           font=F[13], fill=(150, 150, 150))
+                    d.text((x + 2, tag_y + (13 if compact_l else 16)),
+                           f"REB{r['reboots'][i]} 被T{r['tgt_rate'][i]:.0f}%",
+                           font=F[11 if compact_l else 13], fill=(150, 150, 150))
                 x += 98
-                del ap
-            y += 54 if (det and evalcore.PLAYER_STATS) else 40
+            y += unit_step
         # --- team play score (evaluation detail) + flags
-        if det:
-            d.text((12, y), "立ち回りスコア", font=F[15], fill=(170, 170, 170))
-            d.text((140, y - 2), f"自 {r['play_a']:+.0f}", font=F[18], fill=OWN_RGB)
-            d.text((240, y - 2), f"敵 {r['play_e']:+.0f}", font=F[18], fill=ENEMY_RGB)
-            y += 26
+        if det and y + (20 if compact_l else 24) <= foot_y:
+            d.text((12, y), "立ち回りスコア", font=F[14 if compact_l else 15], fill=(170, 170, 170))
+            d.text((140, y - 2), f"自 {r['play_a']:+.0f}", font=F[16 if compact_l else 18], fill=OWN_RGB)
+            d.text((240, y - 2), f"敵 {r['play_e']:+.0f}", font=F[16 if compact_l else 18], fill=ENEMY_RGB)
+            y += 22 if compact_l else 26
         fl = r["flags"]
+        flag_lh = 18 if compact_l else 20
+        f_flag = F[13 if compact_l else 15]
         for team, who, n_held in ((0, "自", r["miri_a"]), (1, "敵", r["miri_e"])):
-            if n_held:
-                d.text((12, y), f"▲ {who}: {n_held}機がミリ残り", font=F[15],
+            if n_held and y + flag_lh <= foot_y:
+                d.text((12, y), f"▲ {who}: {n_held}機がミリ残り", font=f_flag,
                        fill=(255, 90, 90) if team == 0 else (120, 220, 120))
-                y += 20
+                y += flag_lh
         for team, who in ((0, "自"), (1, "敵")):
-            if det and fl["ignoring_pri"][team]:       # inferred from AP drops: detail only
-                d.text((12, y), f"▲ {who}: プライオリティ以外を攻撃中", font=F[15], fill=(255, 90, 90))
-                y += 20
-            elif fl["must_pri"][team]:
-                d.text((12, y), f"{who}: プライオリティ撃破が必須", font=F[15], fill=(255, 210, 0))
-                y += 20
+            if det and fl["ignoring_pri"][team] and y + flag_lh <= foot_y:
+                d.text((12, y), f"▲ {who}: プライオリティ以外を攻撃中", font=f_flag, fill=(255, 90, 90))
+                y += flag_lh
+            elif fl["must_pri"][team] and y + flag_lh <= foot_y:
+                d.text((12, y), f"{who}: プライオリティ撃破が必須", font=f_flag, fill=(255, 210, 0))
+                y += flag_lh
         # --- right column: 録画者の手（実験版） on top, then the log down to the bottom
-        ry = 10
+        rx0, rw = SL + 14, SIDE_R - 28
+        ry = 8 if compact_r else 10
         adv = r.get("advice")
         if Panel.advice and adv:
-            ry = self._advice(d, ry, adv, SL + 12)
+            ry = self._advice(d, ry, adv, rx0, rw, compact=compact_r)
         elif Panel.advice:
-            why = "録画者REBOOT中" if (r.get("self_slot") is not None and r["states"][r["self_slot"]] == REBOOT) \
-                else "録画者の機体を推定中…"
-            d.text((SL + 12, ry), f"録画者の手（実験版）: {why}", font=F[13], fill=(130, 130, 130))
-            ry += 22
-        if Panel.advice:
-            d.line((SL + 12, ry, SIDE - 12, ry), fill=(55, 55, 62))
-            ry += 8
-        self._log(d, SL + 12, ry, H - 10, evs)
-        # --- recent events
-        if r.get("dim"):
+            is_reb = r.get("self_slot") is not None and r["states"][r["self_slot"]] == REBOOT
+            why = "録画者 REBOOT中" if is_reb else "録画者の機体を推定中…"
+            sub = "復帰後にアドバイスを再開します" if is_reb else "自機の特定後に表示されます"
+            ry = self._advice_empty(d, ry, why, sub, rx0, rw, compact=compact_r)
+        self._log(d, rx0, ry, H - 8, evs, compact=compact_r)
+        # --- recent events (dim notice)
+        if r.get("dim") and y + 18 <= foot_y:
             d.text((12, y + 2), "録画者REBOOT中: 暗転を補正して読取" if r.get("restored")
-                   else "録画者REBOOT中: 読取不可、直前の状態を保持", font=F[13], fill=(200, 170, 90))
-            y += 20
+                   else "録画者REBOOT中: 読取不可、直前の状態を保持", font=F[12 if compact_l else 13],
+                   fill=(200, 170, 90))
         # --- performance / seek status
-        y = H - 58
-        if r.get("seg_start", 0) > 0 and not live:
+        fy = foot_y + 2
+        f_foot = F[12 if compact_l else 13]
+        if has_seg:
             ss = r["seg_start"] / an.hz
-            d.text((12, y), f"※ {int(ss) // 60}:{int(ss) % 60:02d} から途中解析" +
-                   ("（立ち回りはそこから集計）" if det else ""), font=F[13], fill=(200, 170, 90))
-        y += 18
+            d.text((12, fy), f"※ {int(ss) // 60}:{int(ss) % 60:02d} から途中解析" +
+                   ("（立ち回りはそこから集計）" if det else ""), font=f_foot, fill=(200, 170, 90))
+            fy += foot_lh
         if not det:
             return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
         lag = (play_t - r["t"]) if not live else (r["wait_ms"] + r["proc_ms"]) / 1000
         catch = "  解析追従中" if (lag > 1.5 and not live) else ""
         perf = (f"解析 {statistics.mean(pm):.0f}ms (max {max(pm):.0f})  遅延 {lag:.2f}s{catch}" if pm else "")
-        d.text((12, y), perf, font=F[13], fill=(120, 120, 120))
-        d.text((12, y + 16), f"取りこぼし {an.dropped}  再解析 {an.decoded}  表示 {fps_disp:.0f}fps",
-               font=F[13], fill=(120, 120, 120))
+        d.text((12, fy), perf, font=f_foot, fill=(120, 120, 120))
+        d.text((12, fy + foot_lh), f"取りこぼし {an.dropped}  再解析 {an.decoded}  表示 {fps_disp:.0f}fps",
+               font=f_foot, fill=(120, 120, 120))
         return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
 
 
