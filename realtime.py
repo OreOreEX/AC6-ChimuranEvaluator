@@ -72,7 +72,7 @@ STATE_RGB = {"alive": (230, 230, 230), TA: (120, 220, 255), MIRI: (255, 170, 60)
 STATE_JA = {"alive": "", TA: "TA", MIRI: "ミリ", REBOOT: "REBOOT"}
 # panel log colours by category: team-play score / eval move / plain event
 EVENT_RGB = {"play": (255, 190, 110), "eval": (120, 210, 255), "rec": (255, 150, 200)}
-ACT_RGB = (255, 120, 190)   # 行動の正しさ line in the graph
+ACT_RGB = (255, 120, 190)   # 録画者の手 accent (header bar, 行動の正しさ dot)
 # side-panel surface & semantic colours
 BG_PANEL = (24, 24, 28)
 CARD_BG, CARD_BD = (32, 34, 41), (54, 58, 70)
@@ -719,16 +719,10 @@ class Panel:
         for run in hist:
             if len(run) > 1:
                 d.line([(sx(rm), py(0.5 + ss / 200)) for rm, _, ss, _ in run], fill=(255, 170, 60), width=1)
-                if Panel.advice:            # 行動の正しさ: only where the recorder's action is known
-                    for (r0, _, _, a0), (r1, _, _, a1) in zip(run, run[1:]):
-                        if a0 is not None and a1 is not None:
-                            d.line([(sx(r0), py(a0)), (sx(r1), py(a1))], fill=ACT_RGB, width=1)
                 d.line([(sx(rm), py(pp)) for rm, pp, _, _ in run], fill=(240, 240, 240), width=2)
         f_leg = F[12 if compact_l else 13]
         d.text((gx0 + 4, gy0 + gh + 2), "― 勝率", font=f_leg, fill=(240, 240, 240))
         d.text((gx0 + 70, gy0 + gh + 2), "― 評価値", font=f_leg, fill=(255, 170, 60))
-        if Panel.advice:
-            d.text((gx0 + 150, gy0 + gh + 2), "― 行動の正しさ（実験）", font=f_leg, fill=ACT_RGB)
         y = gy0 + gh + (20 if compact_l else 24)
         # --- units
         f_tag = F[11 if compact_l else 13]

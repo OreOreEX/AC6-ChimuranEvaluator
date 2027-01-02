@@ -276,7 +276,7 @@ class Summary(QtWidgets.QWidget):
 
 
 class Graph(QtWidgets.QWidget):
-    """勝率 (white), 評価値 (orange) and 行動の正しさ (pink, with 録画者の手) over the match clock."""
+    """勝率 (white) and 評価値 (orange) over the match clock."""
 
     def __init__(self):
         super().__init__()
@@ -308,17 +308,11 @@ class Graph(QtWidgets.QWidget):
                 continue
             p.setPen(QPen(qc((255, 170, 60)), 1.4))
             p.drawPolyline([QPointF(sx(rm), py(0.5 + ss / 200)) for rm, _, ss, _ in run])
-            if Panel.advice:
-                p.setPen(QPen(qc(ACT_RGB, 210), 1.4))
-                for (r0, _, _, a0), (r1, _, _, a1) in zip(run, run[1:]):
-                    if a0 is not None and a1 is not None:
-                        p.drawLine(QPointF(sx(r0), py(a0)), QPointF(sx(r1), py(a1)))
             p.setPen(QPen(qc((245, 245, 245)), 2.2))
             p.drawPolyline([QPointF(sx(rm), py(pp)) for rm, pp, _, _ in run])
         ly = H - 20
         x = 18
-        for lab, col in (("勝率", (245, 245, 245)), ("評価値", (255, 170, 60))) + \
-                ((("行動の正しさ（実験）", ACT_RGB),) if Panel.advice else ()):
+        for lab, col in (("勝率", (245, 245, 245)), ("評価値", (255, 170, 60))):
             p.setPen(QPen(qc(col), 3))
             p.drawLine(QPointF(x, ly + 8), QPointF(x + 14, ly + 8))
             x += 20 + text(p, x + 20, ly, lab, 12, TXT_MID) + 14
