@@ -95,6 +95,8 @@ def _advise(ev, res, obs, n, k):
 def _guess_self(ev, obs):
     """Recorder's slot before it has been destroyed once (the usual way to learn it): the own
     team's panel AP bar that follows the recorder's own AP bar (bottom left)."""
+    if not hasattr(ev, "_adv_bar"):
+        ev._adv_bar = []
     b = obs.get("own_bar")
     aps = [s.ap_f for s in ev.slots[:3]]
     if b is not None and not any(a is None or math.isnan(a) for a in aps):
@@ -102,7 +104,8 @@ def _guess_self(ev, obs):
         del ev._adv_bar[:-40]
     if len(ev._adv_bar) < 6:
         return None
-    err = [sum(abs(b - a[i]) for b, a in ev._adv_bar) / len(ev._adv_bar) for i in range(3)]
+    # median: the bar is under-read on bright / blurred frames (explosions, assault boost)
+    err = [float(np.median([abs(b - a[i]) for b, a in ev._adv_bar])) for i in range(3)]
     order = sorted(range(3), key=lambda i: err[i])
     if err[order[0]] < 0.08 and err[order[1]] - err[order[0]] > 0.03:
         return order[0]
