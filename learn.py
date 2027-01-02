@@ -58,7 +58,7 @@ def _slots(r):
         if r.get(k) else [None] * 6
     lk = (r.get("lock") or "").split("|")
     return dict(states=(r.get("states") or "").split("|") if r.get("states") else [None] * 6,
-                ap=sp("ap_slot"), unit_v=sp("unit_v"), ta_left=sp("ta_left"),
+                ap=sp("ap_slot"), unit_v=sp("unit_v"), ta_left=sp("ta_left"), tgt=sp("tgt_now"),
                 priority=int(r["priority"]) if (r.get("priority") or "").isdigit() else None,
                 self_slot=int(r["self_slot"]) if (r.get("self_slot") or "").lstrip("-").isdigit() else None,
                 lock_slot=2 + int(lk[0]) if lk and lk[0].isdigit() and 1 <= int(lk[0]) <= 3 else None,
