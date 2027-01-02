@@ -12,9 +12,11 @@ distance):
            and P(current lock is the best target) = softmax of the target values (temperature TAU)
   2 dist   survival-aware distance: P(recorder survives H s) at the current lock distance, and the
            distance (grid DIST_GRID) where it is highest
-  3 retreat should the recorder back off?  P(survive H | keep fighting) vs P(survive H | retreat),
-           "retreat" = the lock distance grew by >= RETREAT_M within RETREAT_S s (the only trace of
-           backing off the HUD gives)
+  3 retreat should the recorder back off?  P(survive H) if it keeps fighting / hides / boosts away.
+           From motion.py cues over the next RETREAT_S s (most ticks of the window):
+             hide  = no boost, (almost) no screen motion, no lock, nobody targeting the recorder
+             flee  = boost on, fast screen motion, and no lock or the lock distance growing
+           (the lock distance alone, the old definition, missed both kinds)
   4 best   the best of {attack enemy j, keep the target at the safe distance, retreat}, all valued in
            points (kill KILL * P - death DEATH * P) and turned into win rate with model 9's formula
 
@@ -43,7 +45,10 @@ DEATH = 116.0
 TAU = 10.0                     # points, softmax temperature for "is this lock the best"
 DIST_GRID = list(range(50, 351, 25))    # beyond ~350 m the lock is rarely held (and survival only rises)
 DIST_DEFAULT = 200.0
-RETREAT_M, RETREAT_S = 50.0, 3.0
+RETREAT_M, RETREAT_S = 30.0, 3.0
+BOOST_ON, HIDE_FLOW, FLEE_FLOW, WIN_FRAC, FLEE_FRAC = 0.5, 0.15, 0.5, 0.6, 0.5
+KINDS = ("hide", "flee")
+KIND_JA = {"hide": "隠れる", "flee": "ブーストで離れる"}
 SMOOTH = 0.5
 SWITCH_TICKS = 3
 MODEL_PATH = os.path.join(learn.ROOT, "models", "advisor.json")
@@ -94,13 +99,55 @@ def surv_x(raw, dist, full=True):
     return x
 
 
-def retreat_x(raw, retreat, full=True):
+def retreat_x(raw, kind, full=True):
     o = _own(raw)
     x = [1.0] + o
     if full:
-        r = 1.0 if retreat else 0.0
-        x += [r, r * o[0], r * o[1], r * o[2], r * o[3]]
+        for k in KINDS:
+            r = 1.0 if kind == k else 0.0
+            x += [r, r * o[0], r * o[1], r * o[2], r * o[3]]
     return x
+
+
+def tick_kind(raw):
+    """What one tick looks like: 'hide' / 'flee' / None (fighting or other) / '?' (no motion data)."""
+    mo = raw.get("motion")
+    if not mo or mo.get("flow") is None:
+        return "?"
+    s = raw["self_slot"]
+    tg = (raw.get("tgt") or [0] * 6)[s] or 0
+    if mo["boost"] < BOOST_ON and mo["flow"] < HIDE_FLOW and raw["lock_slot"] is None and tg == 0:
+        return "hide"
+    if mo["boost"] >= BOOST_ON and mo["flow"] >= FLEE_FLOW and raw["lock_slot"] is None:
+        return "flee"
+    return None
+
+
+def engaged(before):
+    """In a fight just before: a lock in the last RETREAT_S s or someone targeting the recorder now."""
+    if not before:
+        return False
+    s = before[-1]["self_slot"]
+    return any(w["lock_slot"] is not None for w in before) or bool(((before[-1].get("tgt") or [0] * 6)[s] or 0) > 0)
+
+
+def retreat_kind(win, before=None):
+    """Action over a window of raw ticks (the next RETREAT_S s).  `before` = the RETREAT_S s before:
+    boosting away only counts as fleeing when the recorder was in a fight (else: just moving)."""
+    ks = [tick_kind(w) for w in win]
+    known = [k for k in ks if k != "?"]
+    if len(known) < 0.5 * len(ks) or not known:
+        return "?"
+    # lock kept but the distance grows while boosting: backing off facing the enemy
+    d = [(w["lock_slot"], w["lock_dist"]) for w in win if w["lock_dist"] is not None]
+    if (len(d) >= 2 and d[0][0] == d[-1][0] and d[-1][1] - d[0][1] >= RETREAT_M
+            and sum(1 for w in win if (w.get("motion") or {}).get("boost", 0) >= BOOST_ON) >= WIN_FRAC * len(win)):
+        return "flee"
+    if sum(1 for x in known if x == "hide") >= WIN_FRAC * len(ks):
+        return "hide"
+    if sum(1 for x in known if x == "flee") >= FLEE_FRAC * len(ks) and (before is None or engaged(before)):
+        return "flee"
+    return None
 
 
 # ---------------------------------------------------------------- samples
@@ -133,14 +180,21 @@ def samples(m, h=H):
                                  any(w["states"][c] == "r" for w in win)))
             if dist is not None:
                 surv.append((raw, dist, alive))
-                # retreat: the same target RETREAT_S later, distance grown by RETREAT_M
-                q = i
-                while q < len(rows) - 1 and ts[q] < t + RETREAT_S:
-                    q += 1
-                r2 = rows[q]["raw"]
-                if abs(ts[q] - t - RETREAT_S) < 0.6 and r2["lock_slot"] == j and r2["lock_dist"] is not None:
-                    ret.append((raw, r2["lock_dist"] - dist >= RETREAT_M, alive))
+        q = i
+        while q < len(rows) - 1 and ts[q] < t + RETREAT_S:
+            q += 1
+        kind = retreat_kind([rows[x]["raw"] for x in range(i, q + 1)], _before(rows, i))
+        if kind != "?":
+            ret.append((raw, kind, alive))
     return kill, surv, ret
+
+
+def _before(rows, i):
+    t = rows[i]["t"]
+    b = i
+    while b > 0 and rows[b - 1]["t"] >= t - RETREAT_S:
+        b -= 1
+    return [rows[x]["raw"] for x in range(b, i + 1)]
 
 
 def _fit(X, Y, W, l2=1e-3):
@@ -242,8 +296,8 @@ def advise(model, raw, p=None, rem=None):
                     p_correct=None if j is None else ex[j] / tot,
                     kill={c - 2: kills[c] for c in cand}, kill_unlocked={c - 2: base[c] for c in cand})
     # 3 retreat
-    s_stay = _p(wr, retreat_x(raw, False))
-    s_ret = _p(wr, retreat_x(raw, True))
+    s_stay = _p(wr, retreat_x(raw, None))
+    s_ret = {k: _p(wr, retreat_x(raw, k)) for k in KINDS}
     # 4 best move, in points then win rate
     moves = {}
     for c in cand:
@@ -254,14 +308,18 @@ def advise(model, raw, p=None, rem=None):
         moves[f"敵{j - 2}を{d_best}mで狙う"] = KILL * _p(wk, kill_x(raw, j, True, d_best)) - DEATH * (1 - surv_best)
     # retreat: the retreat model's odds ratio applied to the survival at the current distance; no kill
     lg = lambda q: math.log(max(1e-6, q) / max(1e-6, 1 - q))
-    s_ret_eff = _sig(lg(surv_now) + lg(s_ret) - lg(s_stay))
-    v_ret = -DEATH * (1 - s_ret_eff)
     best_other = max(moves.values()) if moves else -1e9
-    moves["退く"] = v_ret
+    s_eff, v_ret = {}, {}
+    for k in KINDS:
+        s_eff[k] = _sig(lg(surv_now) + lg(s_ret[k]) - lg(s_stay))
+        v_ret[k] = -DEATH * (1 - s_eff[k])
+        moves[KIND_JA[k]] = v_ret[k]
+    kbest = max(KINDS, key=lambda k: v_ret[k])
     ranked = sorted(((win_delta(p, rem, v), v, k) for k, v in moves.items()), reverse=True)
     return dict(own_low=own_low, lock=lock,
                 dist=dict(now=d_now, surv_now=surv_now, best=d_best, surv_best=surv_best),
-                retreat=dict(surv_stay=surv_now, surv_retreat=s_ret_eff, p_should=_sig((v_ret - best_other) / TAU)),
+                retreat=dict(surv_stay=surv_now, surv_hide=s_eff["hide"], surv_flee=s_eff["flee"], how=KIND_JA[kbest],
+                             p_should=_sig((v_ret[kbest] - best_other) / TAU)),
                 moves=[dict(move=k, pts=v, dp=dp) for dp, v, k in ranked])
 
 
@@ -319,7 +377,7 @@ def cmd_fit(root):
     v = validate(data)
     names = {"kill": "1 lock (kill within 10 s, lock x target terms)",
              "surv": "2 distance (survive 10 s, lock distance terms)",
-             "retreat": "3 retreat (survive 10 s, retreat terms)"}
+             "retreat": "3 retreat (survive 10 s, hide / boost-away terms)"}
     print(f"{len(ms)} matches; leave-one-match-out log loss, baseline = same model without the move's terms")
     for k, r in v.items():
         print(f"  {names[k]:<50} rows {r['rows']:6d}  base {r['base']:.4f}  full {r['full']:.4f}  "
@@ -342,7 +400,12 @@ def _clock(rem):
 def review(model, m, outdir):
     adv = Advisor(model)
     out = []
-    for r in m["rows"]:
+    rows = m["rows"]
+    for i, r in enumerate(rows):
+        q = i
+        while q < len(rows) - 1 and rows[q]["t"] < r["t"] + RETREAT_S:
+            q += 1
+        did = retreat_kind([rows[x]["raw"] for x in range(i, q + 1)], _before(rows, i)) if _recorder_up(r["raw"]) else None
         a = adv.tick(r["raw"], r["p"], r["rem"])
         if a is None:
             out.append(dict(t=r["t"], rem=r["rem"])); continue
@@ -351,11 +414,14 @@ def review(model, m, outdir):
                         p_lock_correct=lk.get("p_correct_s"), dist=a["dist"]["now"],
                         surv=a["dist"]["surv_now_s"], dist_best=a["dist"]["best"],
                         surv_best=a["dist"]["surv_best"], p_retreat=a["retreat"]["p_should_s"],
-                        surv_stay=a["retreat"]["surv_stay"], surv_retreat=a["retreat"]["surv_retreat"],
+                        surv_stay=a["retreat"]["surv_stay"], surv_hide=a["retreat"]["surv_hide"],
+                        surv_flee=a["retreat"]["surv_flee"], retreat_how=a["retreat"]["how"],
+                        did={"hide": "隠れた", "flee": "ブースト離脱", "?": ""}.get(did, ""),
                         best=a["best"], best_dp=next(x["dp"] for x in a["moves"] if x["move"] == a["best"]),
                         second=a["moves"][1]["move"] if len(a["moves"]) > 1 else "", own_low=int(a["own_low"])))
     cols = ["t", "rem", "lock", "lock_best", "p_lock_correct", "dist", "surv", "dist_best", "surv_best",
-            "p_retreat", "surv_stay", "surv_retreat", "best", "best_dp", "second", "own_low"]
+            "p_retreat", "retreat_how", "surv_stay", "surv_hide", "surv_flee", "did", "best", "best_dp",
+            "second", "own_low"]
     with open(os.path.join(outdir, "advice.csv"), "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(cols)
@@ -371,7 +437,9 @@ def review(model, m, outdir):
             lines.append(f"残{_clock(o['rem'])}  最善: {b}（勝率 {100 * o['best_dp']:+.1f}%）"
                          + (f"  ロック 敵{o['lock']} 正しさ {100 * o['p_lock_correct']:.0f}%" if o.get("lock") and o.get("p_lock_correct") is not None else "")
                          + (f"  距離 {o['dist']:.0f}m 生存 {100 * o['surv']:.0f}%" if o.get("dist") is not None else "")
-                         + f"  退く {100 * o['p_retreat']:.0f}%" + ("  （自機ミリ/TA: 生存優先）" if o.get("own_low") else ""))
+                         + f"  退く {100 * o['p_retreat']:.0f}%（{o['retreat_how']}）"
+                         + (f"  実際: {o['did']}" if o.get("did") else "")
+                         + ("  （自機ミリ/TA: 生存優先）" if o.get("own_low") else ""))
         prev = b
     open(os.path.join(outdir, "advice.txt"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
     return out, lines
@@ -400,17 +468,21 @@ def _plot(out, path, title):
     ax[1].set_ylabel("10秒生存 %"); ax[1].set_ylim(0, 100); ax[1].legend(loc="lower left", fontsize=8)
     ax[2].plot(t, [100 * v for v in g("p_retreat")], color="tab:red")
     ax[2].set_ylabel("退くべき %"); ax[2].set_ylim(0, 100)
-    kinds = ["狙う", "で狙う", "退く"]
-    col = {"狙う": "tab:blue", "で狙う": "tab:green", "退く": "tab:red"}
+    for lab, c in (("隠れた", "tab:purple"), ("ブースト離脱", "tab:orange")):
+        xs = [tt for tt, o in zip(t, out) if o.get("did") == lab]
+        ax[2].scatter(xs, [3] * len(xs), s=8, color=c, label=f"実際: {lab}")
+    ax[2].legend(loc="upper left", fontsize=8)
+    kinds = ["狙う", "で狙う", "隠れる", "ブーストで離れる"]
+    col = {"狙う": "tab:blue", "で狙う": "tab:green", "隠れる": "tab:purple", "ブーストで離れる": "tab:orange"}
     y = []
     for o in out:
         b = o.get("best") or ""
-        k = "退く" if b == "退く" else ("で狙う" if "mで狙う" in b else ("狙う" if b else None))
+        k = b if b in ("隠れる", "ブーストで離れる") else ("で狙う" if "mで狙う" in b else ("狙う" if b else None))
         y.append(k)
     for i, k in enumerate(kinds):
         xs = [tt for tt, yy in zip(t, y) if yy == k]
         ax[3].scatter(xs, [i] * len(xs), s=6, color=col[k])
-    ax[3].set_yticks(range(3)); ax[3].set_yticklabels(["敵を狙う", "距離を取って狙う", "退く"])
+    ax[3].set_yticks(range(4)); ax[3].set_yticklabels(["敵を狙う", "距離を取って狙う", "隠れる", "ブーストで離れる"])
     ax[3].set_ylabel("最善手"); ax[3].set_xlabel("試合開始からの秒")
     fig.suptitle(f"{title}  録画者の手（実験版・精度未検証）")
     fig.tight_layout()

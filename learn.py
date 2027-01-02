@@ -65,6 +65,21 @@ def _slots(r):
                 lock_dist=int(lk[1]) if len(lk) > 1 and lk[1].isdigit() else None)
 
 
+_MOTION = {}
+
+
+def _motion(root, rid):
+    """motion.py cues (boost / EN / screen motion) per tick n, {} when not read."""
+    key = (root, rid)
+    if key not in _MOTION:
+        p = os.path.join(root, rid, "motion.jsonl.gz")
+        _MOTION[key] = {}
+        if os.path.exists(p):
+            with gzip.open(p, "rt", encoding="utf-8") as fh:
+                _MOTION[key] = {d["n"]: d for d in map(json.loads, fh)}
+    return _MOTION[key]
+
+
 def load(root=ROOT):
     """Matches usable for learning: finished (win/loss/draw), not a duplicate, current HUD reader.
     Returns [dict(id, y, rows=[...])], rows = live ticks (not final) with a win rate."""
@@ -93,6 +108,7 @@ def load(root=ROOT):
         if not tl:
             continue
         end_d = meta["score"]["own"] - meta["score"]["enemy"]
+        mot = _motion(root, meta["recording_id"])
         rows, j = [], 0
         for r in allrows:
             p, t = _f(r["p_win"]), _f(r["video_s"])
@@ -109,7 +125,8 @@ def load(root=ROOT):
             rows.append(dict(
                 t=t, rem=rem, p=min(1 - EPS, max(EPS, p)), d=pa - pe,
                 p8=min(1 - EPS, max(EPS, 0.5 * (1 + math.erf(sum(z) / math.sqrt(2))))), d20=later - (pa - pe),
-                board=g("board"), lock=1.0 if r.get("lock") else 0.0, z=z, raw=_slots(r),
+                board=g("board"), lock=1.0 if r.get("lock") else 0.0, z=z,
+                raw=dict(_slots(r), motion=mot.get(int(r["n"])) if r.get("n", "").isdigit() else None),
                 x=[g("ap_a") - g("ap_e"), g("down_e") - g("down_a"), g("miri_e") - g("miri_a"),
                    g("ta_a") - g("ta_e"), g("must_pri_enemy") - g("must_pri_own")]))
         if rows:

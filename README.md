@@ -149,6 +149,7 @@ python tools/build_win_zip.py         # -> ac6-eval-realtime.zip
 | `search.py` | 6機の状態遷移から20秒先を先読みし、狙いを評価する（検証付き） |
 | `outcome.py` | 狙いを「H秒以内に落とせたか・録画者が生き残ったか」で評価する（検証付き） |
 | `advisor.py` | 録画者の手の4項目（ロック先・距離・退く・最善手）を毎 tick 計算する（実験版） |
+| `motion.py` | 録画者の動き（BOOST表示・ENゲージ・画面の動き）をデータセット用に読む |
 | `win/` | Windows 用の起動スクリプトと `requirements.txt` |
 | `extract.py`, `evaluate.py`, `render_overlay.py` | 初期のオフライン解析（参考用） |
 

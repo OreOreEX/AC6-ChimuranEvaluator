@@ -114,14 +114,20 @@ check("outcome: recorder safe", sf == [(rows[0]["raw"], 4, True)], sf)
 
 import advisor  # noqa: E402
 zero = lambda n: [0.0] * n
-mdl = dict(kill=zero(12), surv=zero(9), retreat=zero(10))
+mdl = dict(kill=zero(12), surv=zero(9), retreat=zero(15))
 ra = dict(raw, states=["a", "a", "a", "a", "m", "a"], self_slot=1, lock_slot=4, lock_dist=150, tgt=[0] * 6)
 a = advisor.advise(mdl, ra, 0.5, 100.0)
 check("advisor: all four answers", a and a["lock"] and "surv_now" in a["dist"] and "p_should" in a["retreat"] and a["moves"], a)
 check("advisor: candidates are the enemies up", sorted(a["lock"]["kill"]) == [1, 2, 3], a["lock"])
 check("advisor: nothing while the recorder is down",
       advisor.advise(mdl, dict(ra, states=["a", "r", "a", "a", "m", "a"]), 0.5, 100.0) is None)
-adv = advisor.Advisor(dict(kill=[0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0], surv=zero(9), retreat=zero(10)))
+adv = advisor.Advisor(dict(kill=[0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0], surv=zero(9), retreat=zero(15)))
+mo = lambda b, f: dict(ra, lock_slot=None, lock_dist=None, motion=dict(boost=b, flow=f, en=1.0))
+check("tick_kind hide / flee / fight", (advisor.tick_kind(mo(0.1, 0.01)), advisor.tick_kind(mo(0.9, 2.0)),
+                                       advisor.tick_kind(dict(mo(0.9, 2.0), lock_slot=4))) == ("hide", "flee", None))
+check("retreat_kind needs most of the window", advisor.retreat_kind([mo(0.1, 0.01)] * 5 + [mo(0.9, 0.5)]) == "hide"
+      and advisor.retreat_kind([mo(0.1, 0.01)] * 2 + [mo(0.9, 0.3)] * 4) is None)
+check("retreat_kind without motion data is unknown", advisor.retreat_kind([ra] * 6) == "?")
 b0 = adv.tick(ra, 0.5, 100.0)["best"]
 check("advisor: best = the miri enemy with a kill weight on lock x miri", b0.startswith("敵2"), b0)
 ks, kr, kt = advisor.samples(dict(rows=rows), 10.0)
