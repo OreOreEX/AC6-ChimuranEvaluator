@@ -72,6 +72,7 @@ STATE_RGB = {"alive": (230, 230, 230), TA: (120, 220, 255), MIRI: (255, 170, 60)
 STATE_JA = {"alive": "", TA: "TA", MIRI: "ミリ", REBOOT: "REBOOT"}
 # panel log colours by category: team-play score / eval move / plain event
 EVENT_RGB = {"play": (255, 190, 110), "eval": (120, 210, 255), "rec": (255, 150, 200)}
+ACT_RGB = (255, 120, 190)   # 行動の正しさ line in the graph
 EVENT_LINES = 40         # newest log lines kept for the right column (as many as fit are shown)
 FONT_CANDIDATES = [r"C:\Windows\Fonts\meiryo.ttc", r"C:\Windows\Fonts\YuGothM.ttc",
                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -332,6 +333,11 @@ class Panel:
             txt = f"距離  不明  生存 {ds['surv_now_s'] * 100:.0f}%"
         d.text((x, y), txt, font=F[15], fill=w)
         y += 20
+        ac = a.get("action")
+        if ac and ac.get("p_s") is not None:
+            d.text((x, y), f"行動の正しさ  {ac['p_s'] * 100:.0f}%（{ac['move']}、最善との差 {ac['gap_dp'] * 100:.1f}%）",
+                   font=F[13], fill=ACT_RGB)
+            y += 18
         rt = a["retreat"]
         ps = rt.get("p_should_s") or 0.0
         d.text((x, y), f"退く  {ps * 100:.0f}%（{rt['how']}）", font=F[15],
@@ -385,7 +391,8 @@ class Panel:
                 continue
             if prev_t is None or x["t"] - prev_t > 1.01 / an.hz:
                 hist.append([])
-            hist[-1].append((x["rem"], x["p"], x["sit_s"]))
+            act = ((x.get("advice") or {}).get("action") or {}).get("p_s")
+            hist[-1].append((x["rem"], x["p"], x["sit_s"], act))
             prev_t = x["t"]
         det = Panel.detail
         evs = [e for x in rows[-400:] for e in x["events"]]
@@ -485,10 +492,16 @@ class Panel:
                 d.line((x, yy, x, min(yy + 2, gy0 + gh - 1)), fill=(85, 85, 85))
         for run in hist:
             if len(run) > 1:
-                d.line([(sx(rm), py(0.5 + ss / 200)) for rm, _, ss in run], fill=(255, 170, 60), width=1)
-                d.line([(sx(rm), py(pp)) for rm, pp, _ in run], fill=(240, 240, 240), width=2)
+                d.line([(sx(rm), py(0.5 + ss / 200)) for rm, _, ss, _ in run], fill=(255, 170, 60), width=1)
+                if Panel.advice:            # 行動の正しさ: only where the recorder's action is known
+                    for (r0, _, _, a0), (r1, _, _, a1) in zip(run, run[1:]):
+                        if a0 is not None and a1 is not None:
+                            d.line([(sx(r0), py(a0)), (sx(r1), py(a1))], fill=ACT_RGB, width=1)
+                d.line([(sx(rm), py(pp)) for rm, pp, _, _ in run], fill=(240, 240, 240), width=2)
         d.text((gx0 + 4, gy0 + gh + 2), "― 勝率", font=F[13], fill=(240, 240, 240))
         d.text((gx0 + 70, gy0 + gh + 2), "― 評価値", font=F[13], fill=(255, 170, 60))
+        if Panel.advice:
+            d.text((gx0 + 150, gy0 + gh + 2), "― 行動の正しさ（実験）", font=F[13], fill=ACT_RGB)
         y = gy0 + gh + 24
         # --- units
         for team, name, col in ((0, "自チーム", OWN_RGB), (1, "敵チーム", ENEMY_RGB)):

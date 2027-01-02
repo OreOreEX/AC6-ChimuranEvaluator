@@ -268,8 +268,9 @@ def win_delta(p, rem, pts):
     return 1.0 / (1.0 + math.exp(-max(-40.0, min(40.0, z)))) - p
 
 
-def advise(model, raw, p=None, rem=None):
-    """One tick -> dict with the four answers (unsmoothed).  None when the recorder is not up."""
+def advise(model, raw, p=None, rem=None, did=None):
+    """One tick -> dict with the four answers (unsmoothed).  None when the recorder is not up.
+    did: what the recorder is doing when the lock does not tell ("hide" / "flee", known offline)."""
     if not _recorder_up(raw):
         return None
     wk, ws, wr = model["kill"], model["surv"], model["retreat"]
@@ -317,7 +318,16 @@ def advise(model, raw, p=None, rem=None):
         moves[KIND_JA[k]] = v_ret[k]
     kbest = max(KINDS, key=lambda k: v_ret[k])
     ranked = sorted(((win_delta(p, rem, v), v, k) for k, v in moves.items()), reverse=True)
-    return dict(own_low=own_low, lock=lock,
+    # 行動の正しさ: 100 % when the recorder's current action is as good as the best move, falling
+    # with the gap: exp(-(best - current) / TAU) in points (TAU 10 pts: 10 pts worse -> 37 %).
+    # current action = attacking the locked enemy, else hiding / boosting away when known
+    cur = f"敵{j - 2}を狙う" if j is not None else (KIND_JA.get(did) if did in KINDS else None)
+    action = None
+    if cur in moves:
+        mx = max(moves.values())
+        dpc = next(dp for dp, _, k in ranked if k == cur)
+        action = dict(move=cur, p=math.exp((moves[cur] - mx) / TAU), gap_dp=ranked[0][0] - dpc)
+    return dict(own_low=own_low, lock=lock, action=action,
                 dist=dict(now=d_now, surv_now=surv_now, best=d_best, surv_best=surv_best),
                 retreat=dict(surv_stay=surv_now, surv_hide=s_eff["hide"], surv_flee=s_eff["flee"], how=KIND_JA[kbest],
                              p_should=_sig((v_ret[kbest] - best_other) / TAU)),
@@ -343,8 +353,8 @@ class Advisor:
         self.s[k] = v if self.s.get(k) is None else self.s[k] + SMOOTH * (v - self.s[k])
         return self.s[k]
 
-    def tick(self, raw, p=None, rem=None):
-        a = advise(self.model, raw, p, rem)
+    def tick(self, raw, p=None, rem=None, did=None):
+        a = advise(self.model, raw, p, rem, did)
         if a is None:
             self.s.clear(); self.best = None; self.challenger, self.run = None, 0
             return None
@@ -352,6 +362,8 @@ class Advisor:
             a["lock"]["p_correct_s"] = self._ema("lock", a["lock"]["p_correct"])
         a["dist"]["surv_now_s"] = self._ema("surv", a["dist"]["surv_now"])
         a["retreat"]["p_should_s"] = self._ema("ret", a["retreat"]["p_should"])
+        if a["action"]:
+            a["action"]["p_s"] = self._ema("act", a["action"]["p"])
         top = a["moves"][0]["move"]
         names = [m["move"] for m in a["moves"]]
         dp = {m["move"]: m["dp"] for m in a["moves"]}
@@ -408,7 +420,7 @@ def review(model, m, outdir):
         while q < len(rows) - 1 and rows[q]["t"] < r["t"] + RETREAT_S:
             q += 1
         did = retreat_kind([rows[x]["raw"] for x in range(i, q + 1)], _before(rows, i)) if _recorder_up(r["raw"]) else None
-        a = adv.tick(r["raw"], r["p"], r["rem"])
+        a = adv.tick(r["raw"], r["p"], r["rem"], did)
         if a is None:
             out.append(dict(t=r["t"], rem=r["rem"])); continue
         lk = a["lock"] or {}
@@ -419,10 +431,11 @@ def review(model, m, outdir):
                         surv_stay=a["retreat"]["surv_stay"], surv_hide=a["retreat"]["surv_hide"],
                         surv_flee=a["retreat"]["surv_flee"], retreat_how=a["retreat"]["how"],
                         did={"hide": "隠れた", "flee": "ブースト離脱", "?": ""}.get(did, ""),
+                        p_action=(a["action"] or {}).get("p_s"), action=(a["action"] or {}).get("move", ""),
                         best=a["best"], best_dp=next(x["dp"] for x in a["moves"] if x["move"] == a["best"]),
                         second=a["moves"][1]["move"] if len(a["moves"]) > 1 else "", own_low=int(a["own_low"])))
     cols = ["t", "rem", "lock", "lock_best", "p_lock_correct", "dist", "surv", "dist_best", "surv_best",
-            "p_retreat", "retreat_how", "surv_stay", "surv_hide", "surv_flee", "did", "best", "best_dp",
+            "p_action", "action", "p_retreat", "retreat_how", "surv_stay", "surv_hide", "surv_flee", "did", "best", "best_dp",
             "second", "own_low"]
     with open(os.path.join(outdir, "advice.csv"), "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
@@ -462,8 +475,9 @@ def _plot(out, path, title):
     t = [o["t"] - out[0]["t"] for o in out]
     g = lambda k: [np.nan if o.get(k) is None else o[k] for o in out]
     fig, ax = plt.subplots(4, 1, figsize=(14, 9), sharex=True)
-    ax[0].plot(t, [100 * v for v in g("p_lock_correct")], color="tab:blue")
-    ax[0].set_ylabel("ロック先が\n最善 %"); ax[0].set_ylim(0, 100)
+    ax[0].plot(t, [100 * v for v in g("p_lock_correct")], color="tab:blue", lw=0.8, label="ロック先が最善")
+    ax[0].plot(t, [100 * v for v in g("p_action")], color="tab:pink", lw=1.4, label="行動の正しさ")
+    ax[0].set_ylabel("正しさ %"); ax[0].set_ylim(0, 100); ax[0].legend(loc="lower left", fontsize=8)
     ax[1].plot(t, [100 * v for v in g("surv")], label="今の距離", color="tab:green")
     ax[1].plot(t, [100 * v for v in g("surv_best")], label="推奨距離", color="tab:green", ls=":")
     a1 = ax[1].twinx(); a1.plot(t, g("dist"), color="gray", lw=0.7); a1.set_ylabel("距離 m", color="gray"); a1.set_ylim(0, 500)

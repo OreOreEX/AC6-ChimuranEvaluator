@@ -132,6 +132,11 @@ b0 = adv.tick(ra, 0.5, 100.0)["best"]
 check("advisor: best = the miri enemy with a kill weight on lock x miri", b0.startswith("敵2"), b0)
 ks, kr, kt = advisor.samples(dict(rows=rows), 10.0)
 check("advisor samples: kill rows per candidate", len(ks) == 3 and any(k[1] == 4 and k[-1] for k in ks), ks)
+check("advisor: 行動の正しさ for the locked target", a["action"] and a["action"]["move"] == "敵2を狙う"
+      and abs(a["action"]["p"] - 1.0) < 1e-9, a["action"])
+check("advisor: 行動の正しさ from 'did' when not locked",
+      advisor.advise(mdl, dict(ra, lock_slot=None, lock_dist=None), 0.5, 100.0, did="hide")["action"]["move"] == "隠れる")
+check("advisor: no action known -> None", advisor.advise(mdl, dict(ra, lock_slot=None, lock_dist=None), 0.5, 100.0)["action"] is None)
 check("win_delta: more lead, higher win rate", advisor.win_delta(0.5, 100.0, 50) > 0)
 adv2 = advisor.Advisor(mdl)
 adv2.best = "敵1を狙う"
